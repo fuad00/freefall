@@ -363,6 +363,69 @@ def test_point_without_a_pointer_feeds_back_and_runs_nothing():
     assert "Pointer lane" not in provider.calls[0]["messages"][0].content
 
 
+@pytest.mark.parametrize("status", [None, "impossible", "timeout", "error"])
+def test_failed_point_skips_the_rest_of_the_turn_and_allows_a_new_plan(status):
+    pointer = ScriptedPointer([], status) if status else None
+    first = 'point "Click the search field"\ntype "apples"\npress return\ndone "searched"\n'
+    brain, backend, provider = brain_with(pointer, [first, 'click 100 120\ndone "retried"\n'])
+    provider.chunk = len(first)  # The dependent keys and done are already queued.
+    result = asyncio.run(brain.run("search"))
+    assert [e.kind for e in backend.posted] == ["mouse_move", "mouse_down", "mouse_up"]
+    assert result.status == "done" and result.summary == "retried" and result.turns == 2
+    feedback = provider.calls[1]["messages"][1].content
+    assert (f"ended: {status}" if status else "point is unavailable") in feedback
+
+
+def test_direct_batch_does_not_issue_client_commands_after_a_point_timeout():
+    session = Session(Config(provider="fake", decider="fake"))
+    session.ring.push(Frame(masked_jpeg(), W, H, session.clock.now()))
+    brain = session.brain()
+    brain.pointer = ScriptedPointer([], "timeout")
+    confirmed = asyncio.run(brain.raw(['point "Click the search field"', 'type "apples"', "press return"]))
+    assert session.serial == 0
+    assert "pointer timeout" in confirmed[0] and "skipped" in confirmed[1]
+
+
+def test_stopped_point_never_retries_or_issues_queued_input():
+    pointer = ScriptedPointer([], "stopped")
+    brain, backend, _ = brain_with(pointer, 'point "Click the search field"\npress return\ndone "ok"\n')
+    result = asyncio.run(brain.run("search"))
+    assert result.status == "stopped" and len(pointer.calls) == 1
+    assert backend.posted == []
+
+
+def test_interruption_during_point_can_still_replan():
+    class InterruptedPointer(ScriptedPointer):
+        async def point(self, *args, **kwargs):
+            brain.interrupt()
+            return PointResult("stopped")
+
+    brain, backend, _ = brain_with(InterruptedPointer([]), ['point "Click OK"\npress return\n', 'say "Resume?"\n'])
+    result = asyncio.run(brain.run("t"))
+    assert result.status == "asked" and result.turns == 2
+    assert backend.posted == []
+
+
+def test_a_click_before_an_impossible_point_cannot_trigger_early_completion():
+    first = 'click 40 50\npoint "Click the search field"\ndone "searched"\n'
+    brain, _, provider = brain_with(ScriptedPointer([], "impossible"), [first, 'say "Which field?"\n'])
+    brain.cfg.dry_run = False
+    brain.cfg.app_response_timeout_s = 0.01
+    brain.cfg.early_done_threshold = 0.8  # the fake step_done would say 0.9
+    result = asyncio.run(brain.run("search"))
+    assert result.status == "asked" and result.turns == 2
+    assert "ended: impossible" in provider.calls[1]["messages"][1].content
+
+
+@pytest.mark.parametrize("status", ["done", "pressed"])
+def test_successful_point_still_allows_the_following_keys(status):
+    pointer = ScriptedPointer(["click 120 80"], status)
+    brain, backend, _ = brain_with(pointer, 'point "Click the search field"\ntype "apples"\ndone "ok"\n')
+    result = asyncio.run(brain.run("search"))
+    assert result.status == "done" and result.turns == 1
+    assert [e.kind for e in backend.posted] == ["mouse_move", "mouse_down", "mouse_up", "unicode"]
+
+
 def test_pointer_lines_cannot_nest_a_point():
     pointer = ScriptedPointer(['point "again"'])
     brain, backend, _ = brain_with(pointer, 'point "Click OK"\ndone "ok"\n')

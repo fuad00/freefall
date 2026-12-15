@@ -387,12 +387,10 @@ class Brain:
     # ---------------------------------------------------------------- dispatch
     def refuses(self, cmd: Command) -> bool:
         """Guide mode never acts: True for every line it does not allow.
-        Background mode: True for global shortcuts and the rest of their turn,
-        but never for the move back and release that let go of the mouse."""
-        if (
-            self.cfg.background
-            and not self._releasing
-            and (self._refused_turn or global_shortcut(cmd, self.cfg.platform))
+        A failed point or a Background shortcut skips the rest of the turn,
+        but never the move back and release that let go of the mouse."""
+        if not self._releasing and (
+            self._refused_turn or (self.cfg.background and global_shortcut(cmd, self.cfg.platform))
         ):
             return True
         return self.cfg.guide and cmd.verb not in GUIDE_VERBS
@@ -410,7 +408,7 @@ class Brain:
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
         if not self.cfg.guide:
-            # Background: never a `done` from a turn whose plan could not run.
+            # Never accept a `done` from a turn whose plan could not run.
             if self._refused_turn:
                 self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             else:
@@ -734,6 +732,11 @@ class Brain:
             if assessment is not None:
                 assessment.cancel()  # each line the pointer returns is gated on its own
             await self._point(cmd, timing, frame)
+            if timing.extra.get("error"):
+                # The intended target may not have focus. Skip queued keys and
+                # done, and let the planner see the failure before checking completion.
+                self._refused_turn = True
+                self._turn_mutated = False
             return
         if cmd.verb == "note":
             self.tasks.note(cmd.args["text"])
@@ -879,8 +882,11 @@ class Brain:
         self.confirmed.append(f"{cmd.raw} ({summary})")
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
-        if result.status in ("error", "stopped"):
             timing.extra["error"] = f"point_{result.status}"
+            # Respect a pointer stop (e.g. its press limit). A user interruption
+            # or recoverable client refusal already has its own recovery path.
+            if result.status == "stopped" and not self.interrupted.is_set() and not self._refused_turn:
+                self.killswitch.trigger("pointer stopped")
         self._log(
             "point",
             instruction=instruction,
