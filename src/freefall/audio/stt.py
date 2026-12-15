@@ -10,27 +10,27 @@
                           only when DeepSeek is the model, see cli.serve_notes)
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
                           a speech model on this computer, no key (audio/local_speech.py)
+  gigaam:dev              local Russian GigaAM-Dev GGUF on macOS
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
 sent as the transcription `language` (Gemini: named in its prompt); empty
 means the service detects it.
-  fake:<text>         returns fixed text (tests)
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import subprocess
-import tempfile
-from pathlib import Path
 import io
 import ipaddress
 import math
 import re
+import subprocess
+import tempfile
 import time
 import wave
+from pathlib import Path
 from typing import Protocol
 
 import httpx

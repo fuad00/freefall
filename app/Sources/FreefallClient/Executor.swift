@@ -60,6 +60,11 @@ public final class Executor {
     public let poster: EventPoster
     public let clock: SessionClock
     public private(set) var held = HeldState()
+    /// Where the last posted pointer event went, and where the held mouse
+    /// button went down (global points). A stop lets go there, not over
+    /// whatever the pointer was dragged onto.
+    var lastPoint: CGPoint?
+    public private(set) var pressedAt: CGPoint?
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
@@ -181,6 +186,8 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "bad_command: element commands need an element table", via: "none")
         }
         if case .open(let name) = cmd { return open(name) }
+        // The picture travels with the wire command; the session calls copyPicture.
+        if case .copyRegion = cmd { return copyPicture(nil) }
         var planHeld = held
         let planned: [OSEvent]
         do {
@@ -236,15 +243,21 @@ public final class Executor {
             for e in evs {
                 try poster.post(e, to: target)
                 if e.kind != .sleep { postedCount += 1 }
+                let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
                 // Track only events actually posted, including partial chords and drags.
                 switch e.kind {
                 case .keyDown:
                     if let key = e.key, !held.keys.contains(key) { held.keys.append(key) }
                 case .keyUp: held.keys.removeAll { $0 == e.key }
-                case .mouseDown: held.button = e.button
-                case .mouseUp: held.button = nil
+                case .mouseDown:
+                    held.button = e.button
+                    pressedAt = at ?? lastPoint  // `hold mouse` goes down where the last move left the pointer
+                case .mouseUp:
+                    held.button = nil
+                    pressedAt = nil
                 default: break
                 }
+                if let at { lastPoint = at }
             }
         } catch {
             releaseAll()
@@ -529,7 +542,49 @@ public final class Executor {
         }
         let t = clock.now()
         if let err = performOpen(target, mode == .drive) { return fail(err) }
+        // Background opens without bringing the app forward, so nothing says
+        // where the next keys go: a `press cmd+l` straight after `open
+        // "Safari"` came back as no_target_app, or went to the app used before.
+        // The app just opened is now the one that receives pointless commands
+        // (keys, typing) until a click names another.
+        if mode == .background, case .app(let path) = target, held.isEmpty, let pid = runningPID(path) {
+            lastPID = pid
+        }
         return ExecOutcome(ok: true, via: "workspace", postedAt: t, observed: ["open": kind])
+    }
+
+    // MARK: - copy X Y W H
+
+    /// Largest picture accepted for the clipboard (a full 1280 px frame as PNG is well under this).
+    public static let maxClipboardPNG = 12 * 1024 * 1024
+
+    /// Puts PNG data on the general pasteboard. Replaceable in tests.
+    public var writeClipboard: (Data) -> Bool = { png in
+        guard NSImage(data: png) != nil else { return false }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        return pb.setData(png, forType: .png)
+    }
+
+    /// `copy X Y W H`: the picture the brain sent with the command goes to the
+    /// clipboard. No input events. Dry-run reports only; Guide refuses.
+    public func copyPicture(_ png: Data?) -> ExecOutcome {
+        func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
+        if mode == .guide { return fail(Self.guideRefusal) }
+        guard let png, !png.isEmpty, png.count <= Self.maxClipboardPNG,
+              png.starts(with: [0x89, 0x50, 0x4E, 0x47]) else { return fail("bad_command: copy came without a picture") }
+        if mode == .dryRun {
+            return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["copied": "picture"])
+        }
+        let t = clock.now()
+        guard writeClipboard(png) else { return fail("copy_failed") }
+        return ExecOutcome(ok: true, via: "clipboard", postedAt: t, observed: ["copied": "picture"])
+    }
+
+    /// The running process for an app bundle path. Replaceable in tests.
+    public var runningPID: (String) -> pid_t? = { path in
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL == url }?.processIdentifier
     }
 
     // MARK: element commands (press #N, type #N "...", focus #N)
@@ -551,7 +606,7 @@ public final class Executor {
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
-        if case .pointElement = cmd {
+        if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
             var out = ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), observed: node.summary, cursor: center)
             if now.frame.count == 4 { out.area = CGRect(x: now.frame[0], y: now.frame[1], width: now.frame[2], height: now.frame[3]) }
@@ -657,7 +712,10 @@ public final class Executor {
     public func releaseAll() -> [String] {
         let names = held.names
         guard !names.isEmpty else { return [] }
-        let evs = EventPlanner.releaseAll(&held)
+        // Esc twice, a takeover, a closed connection or a crash: the button
+        // goes back to where it went down before it is let go.
+        let evs = EventPlanner.releaseAll(&held, at: pressedAt.map { (x: Double($0.x), y: Double($0.y)) })
+        pressedAt = nil
         switch mode {
         case .dryRun, .guide: break
         case .drive: for e in evs { try? poster.post(e, to: .system) }

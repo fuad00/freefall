@@ -43,6 +43,9 @@ public final class BrainProcess {
     }
 
     public static func readInstall() -> BrainLaunch.Install? {
+        if let root = Bundle.main.object(forInfoDictionaryKey: "FreefallWorktreeRoot") as? String {
+            return BrainLaunch.Install(python: root + "/.venv/bin/python", root: root)
+        }
         guard let d = try? Data(contentsOf: installURL) else { return nil }
         return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
     }

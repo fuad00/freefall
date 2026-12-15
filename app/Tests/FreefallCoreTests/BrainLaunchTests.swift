@@ -9,7 +9,7 @@ import Testing
         #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
         #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
         #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
-        #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_COMPATIBLE_API_KEY"])
+        #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_COMPATIBLE_API_KEY"])
         #expect(BrainLaunch.spec(provider: "Custom", model: "vision") == "openai-compatible:vision")
         #expect(BrainLaunch.compatibleURL(" https://example.org/v1 ") == "https://example.org/v1")
         #expect(BrainLaunch.compatibleURL("http://example.org/v1") == nil)

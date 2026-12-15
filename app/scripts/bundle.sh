@@ -65,6 +65,12 @@ make_app() {
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$BIN/$exe" "$app/Contents/MacOS/$name"
   cp "$plist" "$app/Contents/Info.plist"
+  # Opt-in local builds only. Keep the shared brain.json untouched.
+  if [ "$name" = Freefall ] && [ "${FREEFALL_WORKTREE_BRAIN:-0}" = 1 ]; then
+    root="$(cd .. && pwd -P)"
+    test -x "$root/.venv/bin/python" || { echo "Install the worktree venv first" >&2; exit 1; }
+    plutil -insert FreefallWorktreeRoot -string "$root" "$app/Contents/Info.plist"
+  fi
   if [ -n "$icon" ]; then
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi

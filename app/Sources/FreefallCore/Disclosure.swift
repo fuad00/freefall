@@ -14,6 +14,7 @@ public enum Disclosure {
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic": return "Anthropic"
         case "gemini", "gemini-live", "gemini-computer-use": return "Google"
+        case "deepseek": return "DeepSeek"
         case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
         default: return nil
         }
@@ -55,13 +56,19 @@ public enum Disclosure {
     /// (push-to-talk speech-to-text and the safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
+    /// `voiceLocal`: the connected brain reported that speech-to-text runs on
+    /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
+    /// goes to the Live model's company and it is not named. OpenAI stays
+    /// named with its key saved: the safety check still uses it.
     public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil) -> [String] {
+                                  localBaseURL: String? = nil, voiceLocal: Bool = false) -> [String] {
         var out: [String] = []
         func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
         add(plannerName(provider: provider, model: model))
         if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if let live = liveProvider, let vendor = live.split(separator: ":").first { add(company(vendor: String(vendor))) }
+        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
+            add(company(vendor: String(vendor)))
+        }
         if openAIKey { add("OpenAI") }
         return out
     }
@@ -112,22 +119,53 @@ public enum Disclosure {
         }
     }
 
-    /// The first-run screen, shown once before any frame is sent.
-    public static func firstRun(recipients: [String]) -> String {
+    /// The first-run screen, shown once before any frame is sent. With
+    /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
+    /// With memory on (the default) it also says what memory sends.
+    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         guard !recipients.isEmpty else {
-            return "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
+            let base = "Freefall reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
+            return memoryOn ? base + " " + memoryLocal : base
         }
-        return "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
+        let base = voiceLocal
+            ? "Freefall sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
+            : "Freefall sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
+        return memoryOn ? base + " " + memorySent : base
     }
+
+    static let voiceStays = "; your voice stays on this Mac"
+
+    /// Who receives per-app notes: the planner only (they go into its prompt),
+    /// named as in `recipients`; for the Local model, its server when that is
+    /// not on this Mac. nil: they stay on this Mac.
+    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
+        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
+        return plannerName(provider: provider, model: model)
+    }
+
+    /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
+    public static func appNotesLine(recipient: String?) -> String {
+        guard let recipient else {
+            return "Notes for one app stay on this Mac: the model you picked runs here."
+        }
+        return "Notes for one app go to \(recipient) with requests while that app is the one Freefall works in or the one in front."
+    }
+
+    /// Memory (Settings > Privacy), when the model is remote.
+    public static let memorySent = "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this Mac in ~/.freefall."
+    /// Memory with a model on this Mac: nothing leaves it.
+    public static let memoryLocal = "Memory is on: your recent tasks and stated preferences stay on this Mac in ~/.freefall."
 
     /// The first-run screen for the current setup. The Live model's company
     /// is named only while Live is on: with Live off nothing goes to it, so
     /// the Demo model with Live off and no OpenAI key stays on this Mac.
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
-                                openAIKey: Bool, localBaseURL: String? = nil) -> String {
+                                openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
+                                memoryOn: Bool = false) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL))
+                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal),
+                 voiceLocal: voiceLocal, memoryOn: memoryOn)
     }
 
     /// What the user agreed to: the set of companies named in the disclosure
@@ -191,17 +229,23 @@ public enum Disclosure {
 
     /// The indicator sentence (tooltip, popover, Settings): what is sent, and
     /// to whom; while idle, that it is shared only when you ask.
-    public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
+    public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
+                                 voiceLocal: Bool = false) -> String {
+        let stays = voiceLocal ? voiceStays : ""
         switch capture {
         case .screen:
             if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
+            if voiceLocal {
+                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
+                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
+            }
             return active ? "Sending your screen, voice and app text to \(list(recipients))"
                 : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
         case .app:
             guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
             if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }
-            return active ? "Private: sending only \(app) to \(list(recipients))"
-                : "Private: \(app) only, shared with \(list(recipients)) when you ask"
+            return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
+                : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
         }
     }
 }

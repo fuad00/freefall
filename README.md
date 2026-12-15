@@ -6,9 +6,13 @@ This fork adds **Custom** under **Settings → Models**. It uses an OpenAI-compa
 
 ```sh
 scripts/install-gigaam-dev.sh
-make app-stable
+uv venv --python 3.14
+uv pip install -e '.[dev]'
+FREEFALL_WORKTREE_BRAIN=1 FREEFALL_LOCAL_SIGN=1 app/scripts/bundle.sh
 open app/build/Freefall.app --args --models
 ```
+
+This opt-in build pins the worktree path in its local signed bundle. Do not distribute it. Quit the other Freefall instance before testing. Both apps use the same settings, history, Keychain and default port. The worktree build leaves the shared brain.json in place.
 
 Enter the API base URL including `/v1`, click **Apply**, and save the optional server key as `OPENAI_COMPATIBLE_API_KEY` in Keychain. Opening Models, applying the URL or saving the key fetches `GET /models` relative to that base URL. **Refresh** reloads it. Freefall keeps your selected ID. If the field is blank it fills in the first ID returned. Check that the model accepts images before sending a task. You can also type an ID and press Return if the catalog is unavailable.
 

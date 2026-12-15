@@ -97,7 +97,7 @@ def test_gemini_stream(mock, monkeypatch):
     ("openai-compatible:qwen4-uncensored", [FRAME, FRAME], True),
     ("openai-compatible:qwen4-uncensored", [], False),
     ("openai-compatible:qwen4-uncensored-other", [FRAME], False),
-    ("ollama:qwen4-uncensored", [FRAME], False),
+    ("ollama:qwen4-uncensored", [FRAME], True),
     ("openrouter:qwen4-uncensored", [FRAME], False),
 ])
 def test_qwen_screen_reasoning_effort(mock, monkeypatch, spec, images, enabled):
@@ -109,6 +109,10 @@ def test_qwen_screen_reasoning_effort(mock, monkeypatch, spec, images, enabled):
     assert body["stream"] is True and body["max_tokens"] == 50
     if enabled:
         assert body["reasoning_effort"] == "none"
+        if spec.startswith("ollama:"):
+            assert body["think"] is False
+        else:
+            assert "think" not in body
     else:
         assert "reasoning_effort" not in body
 

@@ -711,9 +711,7 @@ extension Step {
         case .focusElement: return "Focused"
         case .open(let name): return "Opened \(name)"
         case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
-        case .circle: return "Circled"
-        case .arrow: return "Drew an arrow"
-        case .highlight: return "Highlighted"
+        case .draw(let d): return DrawWords.done(d)
         case .clearInk: return "Cleared the drawings"
         default: return line
         }
