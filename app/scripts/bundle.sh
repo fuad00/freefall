@@ -18,11 +18,26 @@ cd "$(dirname "$0")/.."
 
 CONFIG="${FREEFALL_CONFIG:-release}"
 SIGN_ID="${FREEFALL_SIGN_ID:-}"
+# An opt-in local Apple Development certificate takes precedence over the
+# self-signed fallback. Never silently switch identity if the pinned one expires.
+DEV_ID=""
+if [ -z "$SIGN_ID" ]; then
+  DEV_ID="$(git config --local --get freefall.developmentIdentity 2>/dev/null || true)"
+  if [ -n "$DEV_ID" ]; then
+    if ! printf '%s\n' "$DEV_ID" | grep -Eq '^[0-9A-Fa-f]{40}$' ||
+       ! security find-identity -v -p codesigning | awk -v id="$DEV_ID" '
+         toupper($2) == toupper(id) && /"Apple Development:/ && !/CSSMERR/ {found=1}
+         END {exit !found}'; then
+      echo "Pinned Apple Development identity unavailable. Check freefall.developmentIdentity in local git config." >&2
+      exit 1
+    fi
+  fi
+fi
 OUT="build"
 # A secure timestamp needs a certificate Apple's timestamp server accepts; a local one has none.
 TIMESTAMP="--timestamp"
 SIGN_KC=""
-if [ -z "$SIGN_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
+if [ -z "$SIGN_ID" ] && [ -z "$DEV_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
   SIGN_ID="$(scripts/local-identity.sh)"
   TIMESTAMP="--timestamp=none"
   SIGN_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
@@ -54,7 +69,9 @@ make_app() {
     cp "$icon" "$app/Contents/Resources/$(basename "$icon")"
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
-  if [ -n "$SIGN_ID" ]; then
+  if [ "$name" = Freefall ] && [ -n "$DEV_ID" ]; then
+    codesign --force --options runtime --timestamp=none --entitlements "$ents" --sign "$DEV_ID" "$app"
+  elif [ -n "$SIGN_ID" ]; then
     sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
   else
     codesign --force --options runtime --entitlements "$ents" --sign - "$app"
@@ -76,7 +93,7 @@ fi
 
 plutil -lint "$OUT/Freefall.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
 echo "==> done: $OUT/Freefall.app $OUT/FixtureApp.app $OUT/freefall-client"
-if [ -z "$SIGN_ID" ]; then
+if [ -z "$SIGN_ID" ] && [ -z "$DEV_ID" ]; then
   echo "    ad-hoc signed; set FREEFALL_SIGN_ID to sign with a Developer ID (then notarize with xcrun notarytool)"
   echo "    rebuilding drops macOS permissions; FREEFALL_LOCAL_SIGN=1 (make app-stable) keeps them"
 fi

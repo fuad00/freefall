@@ -162,7 +162,15 @@ make app                             # .venv brain + app/build/Freefall.app, ad-
 make app-debug                       # same with a faster debug build
 ```
 
-Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessibility, Input Monitoring and Microphone to it, so after a rebuild those permissions quietly stop working (System Settings still shows them on, for the old build). If you rebuild often, use `make app-stable`: it creates a self-signed signing identity in its own keychain on the first run (`app/scripts/local-identity.sh`) and signs every later build with it, so the permissions you grant once are kept. The identity stays on your Mac and is not a Developer ID. Switching an existing install from ad-hoc to `make app-stable` needs one last round of granting.
+**Local macOS signing.** Ad-hoc builds change identity when the executable changes. `make app-stable` uses a self-signed identity for privacy permissions, but Keychain can still prompt again. To use an existing Apple Development identity for the menu-bar app, pin the SHA-1 of a valid certificate in this checkout:
+
+```sh
+security find-identity -v -p codesigning
+git config --local freefall.developmentIdentity YOUR_40_CHARACTER_SHA1
+make app-stable
+```
+
+The local pin applies to debug and release bundles. An explicit `FREEFALL_SIGN_ID` overrides it. If the pinned identity expires, update the pin or remove it with `git config --local --unset freefall.developmentIdentity`. A change in signing identity may require a one-time reapproval of macOS privacy permissions and existing Keychain items. For a trusted build, choose Always Allow for the Freefall item. To check access after another rebuild, run `app/build/Freefall.app/Contents/MacOS/Freefall --check-custom-key`. Exit code 0 means the Custom key can be read without interaction. The command neither prints the key nor contacts the server.
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 

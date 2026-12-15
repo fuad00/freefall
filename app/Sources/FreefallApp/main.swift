@@ -4,6 +4,7 @@ import Combine
 import FreefallClient
 import FreefallCore
 import SwiftUI
+import Security
 
 // Freefall: menu-bar app. The Drop lives on screen; this shell is the quiet
 // utility around it (popover, onboarding, settings, history).
@@ -245,6 +246,12 @@ final class Hotkey {
 // MARK: - Entry
 
 let argv = CommandLine.arguments
+// Local build diagnostic: exit status only. Never prompt, log a credential, start
+// a session or contact the configured server.
+if argv == [argv[0], "--check-custom-key"] {
+    guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { exit(2) }
+    exit(KeychainStore.read(account: "OPENAI_COMPATIBLE_API_KEY") == nil ? 1 : 0)
+}
 let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     Shots.run(name: argv[i + 1], argv: argv)
