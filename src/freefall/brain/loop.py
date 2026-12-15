@@ -936,14 +936,14 @@ class Brain:
         from PIL import Image
 
         a = cmd.args
+        left, top = max(0, a["x"]), max(0, a["y"])
+        right, bottom = min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"])
+        if right <= left or bottom <= top:
+            self.feedback.append("inspect failed: region outside the screenshot")
+            return
+        box = (left, top, right, bottom)
         try:
             img = Image.open(BytesIO(frame.jpeg))
-            box = (
-                max(0, a["x"]),
-                max(0, a["y"]),
-                min(frame.width, a["x"] + a["w"]),
-                min(frame.height, a["y"] + a["h"]),
-            )
             crop = img.crop(box)
             scale = min(4.0, 640 / max(crop.width, crop.height, 1))
             if scale > 1:
@@ -953,17 +953,18 @@ class Brain:
             self.extra_images.append(
                 Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
             )
-            self.feedback.append(f"inspect {box}: zoomed image attached (second image)")
         except Exception as exc:
             self.feedback.append(f"inspect failed: {exc}")
+            return
         if self.ax_chain and frame.display is not None:
-            gx, gy = Mapping.for_frame(frame).to_global(a["x"] + a["w"] / 2, a["y"] + a["h"] / 2)
+            # The right and bottom edges are exclusive. Mapping uses pixel centers.
+            gx, gy = Mapping.for_frame(frame).to_global((left + right - 1) / 2, (top + bottom - 1) / 2)
             try:
                 chain = self.ax_chain(gx, gy)
             except Exception:
                 chain = []
             if chain:
-                self.feedback.append("AX at inspect center: " + " < ".join(e.label() for e in chain[:3]))
+                self.feedback.append(f"AX at inspect {box} center: " + " < ".join(e.label() for e in chain[:3]))
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -1002,6 +1003,15 @@ class Brain:
                 and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq
             ):
                 t.feedback_t = request_t
+        if self.extra_images:
+            # The number of full screenshots is only known on this turn.
+            zooms = ". ".join(
+                f"Image {i} shows {crop.label}" for i, crop in enumerate(self.extra_images, len(frames) + 1)
+            )
+            self.feedback.append(
+                f"Use image {len(frames)} for screen coordinates. "
+                f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
+            )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
         hints = self.turn_hints()
