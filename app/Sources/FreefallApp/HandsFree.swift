@@ -7,9 +7,9 @@ struct HandsFreeToggle: View {
     @ObservedObject var state: AppState
 
     var body: some View {
-        Toggle(isOn: Binding(get: { state.handsFree }, set: state.setHandsFree)) {
+        Toggle(isOn: Binding(get: { state.handsFree || state.handsFreePending }, set: state.setHandsFree)) {
             VStack(alignment: .leading, spacing: 3) {
-                Label("Слушать без клавиш", systemImage: state.handsFree ? "mic.fill" : "mic")
+                Label(state.handsFreePending ? "Подключение…" : "Слушать без клавиш", systemImage: state.handsFree ? "mic.fill" : "mic")
                     .font(T.label)
                 Text(state.handsFreeNote ?? "После паузы любая фраза рядом станет командой. Текст получит ваш сервер.")
                     .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
@@ -19,11 +19,23 @@ struct HandsFreeToggle: View {
     }
 }
 
+enum HandsFreeStart: Equatable {
+    case wait, reconnect, start
+
+    static func action(status: ConnectionStatus, hasSession: Bool, stopped: Bool,
+                       owned: Bool, matches: Bool) -> Self {
+        if status == .connecting { return .wait }
+        if status == .connected && hasSession && !stopped && owned && matches { return .start }
+        return .reconnect
+    }
+}
+
 extension AppState {
     func setHandsFree(_ on: Bool) {
         handsFreeNote = nil
-        guard on != handsFree else { return }
         if !on {
+            handsFreePending = false
+            guard handsFree else { return }
             handsFree = false
             micGeneration = UUID()
             mic.stop()
@@ -31,11 +43,35 @@ extension AppState {
             echoFrames = 0
             return
         }
-        guard provider == "Custom", !live, !listening, status == .connected,
-              disclosureAccepted, localVoiceSession, brain.running, brain.spec == providerSpec,
+        guard !handsFree, !handsFreePending else { return }
+        guard provider == "Custom", autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
+            handsFreeNote = "В Models выберите Custom и включите автозапуск локального Brain."
+            return
+        }
+        guard !live, !listening else {
+            handsFreeNote = "Сначала завершите текущую запись."
+            return
+        }
+        guard disclosureAccepted else {
+            needsDisclosure = true
+            showDisclosure()
+            return
+        }
+        switch HandsFreeStart.action(status: status, hasSession: session != nil,
+                                     stopped: session?.stopped == true, owned: localVoiceSession,
+                                     matches: brain.running && brain.spec == providerSpec) {
+        case .wait: handsFreePending = true
+        case .reconnect: connect(forHandsFree: true)
+        case .start: beginHandsFree()
+        }
+    }
+
+    /// One attempt only. An external brain must never receive continuous microphone audio.
+    func beginHandsFree() {
+        guard status == .connected, provider == "Custom", disclosureAccepted, !live, !listening,
               autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
-              let session, !session.stopped else {
-            handsFreeNote = "Нужно активное подключение к локальному Brain с Custom. После остановки нажмите ⌃Space."
+              localVoiceSession, brain.running, brain.spec == providerSpec, session?.stopped == false else {
+            handsFreeNote = "Нужен Brain, запущенный самим Freefall. Проверьте адрес и порт в Models."
             return
         }
         guard MicStreamer.permission == .authorized else {

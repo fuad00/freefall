@@ -119,7 +119,8 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     statusDot
                     TextField("", text: $state.brainURL).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 230)
-                    if case .unreachable = state.status { Button("Retry") { state.connect() } }
+                    if state.status == .off { Button("Connect") { state.connect() } }
+                    else if case .unreachable = state.status { Button("Retry") { state.connect() } }
                 }
             }
             if let note = state.brainNote {

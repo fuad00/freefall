@@ -106,11 +106,8 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
-            if mode != oldValue, let active = session {
-                active.close()
-                session = nil
-                status = .off
-            }
+            // A session negotiates its mode at creation. Do not strand the UI offline.
+            if mode != oldValue && (session != nil || status == .connecting) { connect() }
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
@@ -192,8 +189,15 @@ final class AppState: ObservableObject {
     }
 
     @Published var status: ConnectionStatus = .off {
-        didSet { if status != .connected && handsFree { setHandsFree(false) } }
+        didSet {
+            if status != .connected && handsFree { setHandsFree(false) }
+            if handsFreePending, case .unreachable(let why) = status {
+                handsFreePending = false
+                handsFreeNote = why
+            }
+        }
     }
+    @Published var handsFreePending = false
     @Published var handsFree = false
     @Published var handsFreeNote: String?
     var detector = PhraseDetector()
@@ -382,14 +386,16 @@ final class AppState: ObservableObject {
     private var connectionAttempt = UUID()
 
     /// Start the local brain if needed (and allowed), then open the session.
-    func connect() {
-        if handsFree { setHandsFree(false) }
+    func connect(forHandsFree: Bool = false) {
+        if handsFree || handsFreePending { setHandsFree(false) }
+        handsFreePending = forHandsFree
         let attempt = UUID()
         connectionAttempt = attempt
         session?.close()
         session = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
+            handsFreePending = false
             status = .off
             needsDisclosure = true
             showDisclosure()
@@ -442,7 +448,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        if handsFree { setHandsFree(false) }
+        if handsFree || handsFreePending { setHandsFree(false) }
         if provider == "Custom" {
             setLive(false)
             if model.isEmpty || BrainLaunch.compatibleURL(compatibleURL) == nil {
@@ -497,6 +503,10 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             self.brainSession = c.session
+            if self.handsFreePending {
+                self.handsFreePending = false
+                self.beginHandsFree()
+            }
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0) }
@@ -592,7 +602,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        if handsFree { setHandsFree(false) }
+        if handsFree || handsFreePending { setHandsFree(false) }
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
     }
@@ -642,7 +652,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
-        if handsFree { setHandsFree(false) }
+        if handsFree || handsFreePending { setHandsFree(false) }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
