@@ -301,7 +301,7 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
-        self._repeat_blocked = 0
+        self._repeat_blocked: list[str] = []  # display lines for the stuck result
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -715,9 +715,12 @@ class Brain:
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
+            # Close the client's pending check without asking or posting the action.
+            await self.gate.finalize(cmd, Verdict("deny", "repeated action"))
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
-            self._repeat_blocked += 1
+            timing.extra["repeat_skipped"] = True
+            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
             self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
@@ -1200,7 +1203,7 @@ class Brain:
         self._turn_actions.append(cmd.as_written)
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
-    def _after_repeat(self, changes0: int | None) -> bool:
+    def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
         True when the turn only tried to repeat itself again (every action
         was skipped): the run is stuck. A repeat counts only when the screen
@@ -1218,8 +1221,9 @@ class Brain:
         else:
             self._repeat_streak = 0
         self._prev_actions = list(acts)
-        if self._repeat_blocked and self._repeat_blocked == len(acts):
-            self._repeat_streak += 1  # the skipped copy counts as the third run
+        if len(self._repeat_blocked) == len(acts):
+            result.status = "stuck"
+            result.error = ("skipped a third attempt at the same actions: " + "; ".join(self._repeat_blocked))[:300]
             return True
         if self._repeat_streak == 1:
             self.feedback.append(
@@ -1412,7 +1416,7 @@ class Brain:
             self._inspected = self._showed = self._refused_turn = False
             self._turn_rejected = False
             self._turn_verbs = set()
-            self._turn_actions, self._repeat_blocked = [], 0
+            self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
@@ -1472,6 +1476,10 @@ class Brain:
                     result.error = f"model said done but step_done {reason}"
                     break
                 if p is not None and p < self.cfg.done_threshold:
+                    # Verification already waited for the screen. Count this
+                    # attempt before a retry, including a skipped last turn.
+                    if not self.cfg.dry_run and self._after_repeat(changes0, result):
+                        break
                     if not self.cfg.dry_run and turn < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
@@ -1491,12 +1499,7 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-            if self._after_repeat(changes0):
-                result.status = "stuck"
-                result.error = (
-                    f"the same actions ran {self._repeat_streak} turns in a row without finishing: "
-                    + "; ".join(self._prev_actions)
-                )[:300]
+            if self._after_repeat(changes0, result):
                 break
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
