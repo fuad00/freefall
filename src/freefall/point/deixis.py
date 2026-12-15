@@ -1,6 +1,9 @@
 """DeixisPointer: fast local screen-grounding pointer lane backed by Deixis-0.8B / Deixis-4B."""
 from __future__ import annotations
 
+import asyncio
+import tempfile
+from pathlib import Path
 import base64
 import json
 import re
@@ -16,6 +19,47 @@ _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
 def _norm_to_px(v: float, size: int) -> int:
     return max(0, min(size - 1, int(round(max(0.0, min(999.0, float(v))) / 1000.0 * size))))
+
+
+def local_files():
+    root = Path.home() / "Library/Application Support/Freefall/Deixis"
+    return (root / "runtime/llama-mtmd-cli", root / "Deixis-0.8B-Q8_0.gguf",
+            root / "mmproj-Deixis-0.8B-F16.gguf")
+
+
+async def local_click(instruction, jpeg, timeout):
+    binary, model, projector = local_files()
+    if re.match(r"(?i)^(drag|scroll|move)\b", instruction.strip()):
+        raise PointerError("local Deixis supports clicks only")
+    with tempfile.TemporaryDirectory(prefix="freefall-point-") as folder:
+        image = Path(folder) / "frame.jpg"
+        image.write_bytes(jpeg)
+        prompt = Path(folder) / "prompt.txt"
+        prompt.write_text(
+            "Localize an element on the GUI image according to the provided target and output "
+            'a click position. Output only JSON {"x": integer, "y": integer} on a 0 to 1000 grid '
+            'or {"not_found": true} if missing. Your target is: ' + instruction
+        )
+        proc = await asyncio.create_subprocess_exec(
+            str(binary), "-m", str(model), "--mmproj", str(projector), "-f", str(prompt),
+            "--image", str(image), "-n", "64", "-c", "4096", "--temp", "0",
+            env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "TMPDIR": tempfile.gettempdir()},
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        finally:
+            if proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+        if proc.returncode:
+            raise PointerError(f"local Deixis exited with {proc.returncode}")
+        obj = json.loads(out.strip())
+        if not isinstance(obj, dict) or not (obj == {"not_found": True} or (
+            set(obj) == {"x", "y"} and all(type(v) is int and 0 <= v <= 1000 for v in obj.values())
+        )):
+            raise PointerError("invalid local Deixis coordinates")
+        return json.dumps(obj)
 
 
 class DeixisPointer:
@@ -34,17 +78,14 @@ class DeixisPointer:
     def _http(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
-                timeout=self.max_seconds,
+                trust_env=False, timeout=self.max_seconds,
                 headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
             )
         return self._client
 
-    async def resolve_line(self, instruction: str, frame, *, space: str = "norm1000") -> str | None:
-        """One-shot Deixis grounding returning command text (or None on not_found/error)."""
-        if frame is None or not getattr(frame, "jpeg", None):
-            return None
-        if self.guard is not None:
-            self.guard(frame.jpeg)
+    async def _reply(self, instruction, frame):
+        if self.base_url == "local":
+            return await local_click(instruction, frame.jpeg, self.max_seconds)
         b64 = base64.b64encode(frame.jpeg).decode("ascii")
         payload = {
             "model": self.model,
@@ -70,13 +111,20 @@ class DeixisPointer:
             "max_tokens": 48,
             "temperature": 0.0,
         }
+        resp = await self._http().post(f"{self.base_url}/chat/completions", json=payload)
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"].strip()
+
+    async def resolve_line(self, instruction: str, frame, *, space: str = "norm1000") -> str | None:
+        """One-shot Deixis grounding returning command text (or None on not_found/error)."""
+        if frame is None or not getattr(frame, "jpeg", None):
+            return None
+        if self.guard is not None:
+            self.guard(frame.jpeg)
         try:
-            resp = await self._http().post(f"{self.base_url}/chat/completions", json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+            raw = await self._reply(instruction, frame)
         except Exception:
             return None
-        raw = ((body.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
         m = _JSON_RE.search(raw)
         if not m:
             return None
@@ -108,6 +156,7 @@ class DeixisPointer:
         *,
         frames,
         dispatch: Callable[[str], Awaitable[bool]],
+        stop_after_press: bool = False,
         should_stop: Callable[[], bool] = lambda: False,
     ) -> PointResult:
         if should_stop():
@@ -119,40 +168,14 @@ class DeixisPointer:
             self.guard(frame.jpeg)
 
         t0 = time.perf_counter()
-        b64 = base64.b64encode(frame.jpeg).decode("ascii")
-        payload = {
-            "model": self.model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are a precise GUI grounding model. Given a screenshot and instruction, "
-                        "output ONLY a single JSON object on a 0-1000 grid: "
-                        '{"x": int, "y": int} for a click, '
-                        '{"start": {"x": int, "y": int}, "end": {"x": int, "y": int}} for a drag, '
-                        'or {"not_found": true} if absent.'
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                        {"type": "text", "text": instruction},
-                    ],
-                },
-            ],
-            "max_tokens": 48,
-            "temperature": 0.0,
-        }
         try:
-            resp = await self._http().post(f"{self.base_url}/chat/completions", json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+            raw = await self._reply(instruction, frame)
         except Exception as exc:
             return PointResult(status="error", detail=f"deixis request failed: {exc}")
-
         step_ms = (time.perf_counter() - t0) * 1000.0
-        raw = ((body.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+        latest = frames.newest() if hasattr(frames, "newest") else frame
+        if latest is None or latest.jpeg != frame.jpeg:
+            return PointResult(status="error", detail="screen changed during grounding")
         m = _JSON_RE.search(raw)
         if not m:
             return PointResult(status="error", detail=f"unparseable deixis reply: {raw[:120]}", steps=1, step_ms=[step_ms])

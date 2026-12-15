@@ -37,6 +37,8 @@ class Pointer(Protocol):
 def pointer_url(spec: str, cfg: Config) -> str:
     vendor, rest = split_spec(spec)
     if vendor == "deixis":
+        if rest == "local":
+            return "local"
         url = rest or "http://127.0.0.1:8083/v1"
         if not url.startswith(("http://", "https://")):
             raise PointerError(f"deixis pointer URL must start with http:// or https://, got {url!r}")
@@ -77,7 +79,6 @@ def get_pointer(spec: str, cfg: Config) -> Pointer | None:
 
         return DeixisPointer(
             pointer_url(spec, cfg),
-            api_key=cfg.api_key("openai-compatible"),
             max_seconds=cfg.pointer_max_seconds,
             guard=guard_for(cfg),
         )

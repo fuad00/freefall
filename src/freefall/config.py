@@ -84,6 +84,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "confirmations",
         "act_min_confidence",
         "pointer",
+        "marks",
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",

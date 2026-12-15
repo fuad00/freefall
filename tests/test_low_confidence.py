@@ -425,3 +425,9 @@ def test_session_create_act_min_confidence_validated():
     finally:
         asyncio.run(s.close())
 
+
+def test_russian_clarification_requires_clear_yes():
+    for answer in ("Да.", "Подтверждаю!"):
+        assert Session._yes_reply(answer) and Brain._yes_answer(answer)
+    for answer in ("Нет", "Да, но не нажимай", "не подтверждаю"):
+        assert not Session._yes_reply(answer) and not Brain._yes_answer(answer)

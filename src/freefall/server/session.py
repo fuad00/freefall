@@ -646,10 +646,9 @@ class Session:
         return bool(self.target_app) and self.capture_mode == "app" and not self.local
 
     def pointer(self):
-        """The pointer lane, only for a remote client capturing one target app
-        (Private mode). Screen capture and local sessions never get one.
-        """
-        if not self.cfg.pointer or not self.private_capture:
+        """Network pointers require private capture. The on-device CLI never sends frames."""
+        on_device = self.cfg.pointer == "deixis:local" and not self.local
+        if not self.cfg.pointer or not (self.private_capture or on_device):
             return None
         from ..point import get_pointer
 

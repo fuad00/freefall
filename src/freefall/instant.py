@@ -128,6 +128,11 @@ def match(
     if not s:
         return None
     low = s.lower()
+    if resolve_platform(platform) == "macos" and re.fullmatch(
+        r"(?:открой|открыть|перейди в|зайди в) (?:вкладку |раздел |настройки )?"
+        r"(?:wi[ ‑–-]?fi|вай[ ‑–-]?фай)(?: в (?:системных )?настройках(?: системы)?)?", low
+    ):
+        return Intent("open", text="Wi-Fi Settings")
     verb, _, rest = s.partition(" ")
     verb = verb.lower()
     rest = rest.strip()

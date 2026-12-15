@@ -460,6 +460,12 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     except PointerError as exc:
         return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
     try:
+        if cfg.pointer.startswith("deixis"):
+            if url == "local":
+                from .point.deixis import local_files
+                if not all(p.is_file() for p in local_files()):
+                    return "missing Deixis files", "Install the local runtime and weights."
+            return f"Deixis configured ({url})", None
         status = asyncio.run((probe or dexter_probe)(url, cfg.api_key("dexter")))
     except PointerError as exc:
         return f"NOT REACHABLE: {exc}", (
@@ -1216,7 +1222,7 @@ def build_parser() -> argparse.ArgumentParser:
         serve.add_argument("--" + key)
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
-    serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument("--pointer", help="pointer lane for `point` lines: deixis:local, dexter or dexter:ws://host:port/ws")
     serve.add_argument("--marks", action="store_true", default=None,
                        help="draw numbered Set-of-Mark tags on outgoing frames for the model")
     serve.set_defaults(func=cmd_serve)
@@ -1462,7 +1468,7 @@ def cmd_serve(args):
         try:
             print(
                 f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                "(used only by clients with a target app)",
+                + ("(on device)" if cfg.pointer == "deixis:local" else "(used only by clients with a target app)"),
                 flush=True,
             )
         except PointerError as exc:

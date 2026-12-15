@@ -694,3 +694,26 @@ def test_deixis_pointer_click_drag_and_not_found(monkeypatch):
     assert r2.status == "done" and r2.lines == ["drag 100 160 800 480"]
     assert r3.status == "impossible" and r3.lines == []
     assert dispatched == ["click 500 200 left", "drag 100 160 800 480"]
+
+
+def test_local_deixis_rejects_stale_screen(monkeypatch):
+    from freefall.point import deixis
+    from freefall.types import Frame
+
+    class Frames:
+        current = Frame(b"old", 800, 600, 0.0)
+
+        def newest(self):
+            return self.current
+
+    async def predict(instruction, jpeg, timeout):
+        Frames.current = Frame(b"changed", 800, 600, 1.0)
+        return '{"x":300,"y":200}'
+
+    async def dispatch(line):
+        raise AssertionError("stale click")
+
+    monkeypatch.setattr(deixis, "local_click", predict)
+    ptr = get_pointer("deixis:local", Config())
+    result = asyncio.run(ptr.point("Click General", frames=Frames(), dispatch=dispatch, stop_after_press=True))
+    assert result.status == "error" and "changed" in result.detail
