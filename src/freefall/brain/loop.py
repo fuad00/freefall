@@ -915,6 +915,9 @@ class Brain:
             timing.extra["app_frame_seq"] = f.seq
 
     # ------------------------------------------------------------------- turn
+    def turn_hints(self) -> list[str]:
+        return self.hints
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -941,6 +944,7 @@ class Brain:
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
+        hints = self.turn_hints()
         parts = dict(
             task=self.task,
             frame=frame,
@@ -953,7 +957,7 @@ class Brain:
             notes=self.tasks.notes(a.id if a else None),
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -964,7 +968,7 @@ class Brain:
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
-            **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
+            **{**parts, "hints": [h for h in hints if h not in self.private_hints], "app_notes": None}
         )
         self.feedback = []
         images = list(frames) + self.extra_images
