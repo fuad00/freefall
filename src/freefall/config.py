@@ -64,7 +64,7 @@ CONFIG_PATHS = [
 # variables still apply.
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
-    "confirmations",
+    "confirmations", "act_min_confidence",
     "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
 })
 
@@ -136,6 +136,9 @@ class Config:
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
     confirmations: bool = True
+    # When a target is resolved with a confidence score below this (0..1),
+    # point at the candidate and ask instead of acting. 0 turns it off.
+    act_min_confidence: float = 0.6
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. FREEFALL_POINTER and
@@ -175,6 +178,15 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.act_min_confidence, bool)
+            or not isinstance(self.act_min_confidence, (int, float))
+            or not 0.0 <= float(self.act_min_confidence) <= 1.0
+        ):
+            raise ValueError(f"config 'act_min_confidence' must be between 0 and 1, got {self.act_min_confidence!r}")
+        self.act_min_confidence = float(self.act_min_confidence)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -255,7 +267,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
         elif key in names:
-            setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            value = _checked(key, getattr(cfg, key), value)
+            if key == "act_min_confidence" and not 0.0 <= value <= 1.0:
+                raise ValueError(f"config 'act_min_confidence' must be between 0 and 1, got {value!r}")
+            setattr(cfg, key, value)
 
 
 def _coerce(current: Any, raw: str) -> Any:
@@ -302,7 +317,10 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
     for f in fields(cfg):
         raw = os.environ.get(f"FREEFALL_{f.name.upper()}")
         if raw is not None and not isinstance(getattr(cfg, f.name), dict):
-            setattr(cfg, f.name, _coerce(getattr(cfg, f.name), raw))
+            value = _coerce(getattr(cfg, f.name), raw)
+            if f.name == "act_min_confidence" and not 0.0 <= value <= 1.0:
+                raise ValueError(f"config 'act_min_confidence' must be between 0 and 1, got {value!r}")
+            setattr(cfg, f.name, value)
     for env, name in FREEFALL_ENVS.items():
         if os.environ.get(env):
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))

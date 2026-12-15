@@ -78,7 +78,7 @@ import Testing
             Set((defs[def]?["properties"] as? [String: Any])?.keys ?? [:].keys)
         }
         let create = SessionCreate(displays: [DisplayInfo(id: 1, widthPt: 10, heightPt: 10, scale: 2, originX: 0, originY: 0)],
-                                   mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp")
+                                   mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp", actMinConfidence: 0.4)
         #expect(try keys(create).isSubset(of: known("SessionCreate")))
         let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"))
         #expect(try keys(state).isSubset(of: known("ClientState")))

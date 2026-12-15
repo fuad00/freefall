@@ -78,6 +78,7 @@ fn client_payloads_fit_the_spec() {
         target_app: Some("FixtureApp".into()),
         capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
         drive_consent: None,
+        act_min_confidence: Some(0.4),
     });
     keys_fit(&s, "FrameMeta", &FrameMeta { seq: 1, width: 2, height: 3, display: 1, scale: 1.0, changed_rect: Some(vec![]), region: Some([0.0; 4]), windows: Some(1) });
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });

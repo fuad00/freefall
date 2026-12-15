@@ -183,24 +183,17 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
-    async def _dispatch(self, cmd, timing, frame, assessment=None):
-        if cmd.verb == "point" or self.refuses(cmd):
-            # Not sent to the client: the pointer lane returns lines, and each
-            # one comes back through this method (cmd id, gate, client ack).
-            # Guide mode refuses acting lines before they get a command id.
-            return await Brain._dispatch(self, cmd, timing, frame, assessment)
+    async def _before_execute(self, cmd, timing):
         s = self.executor.s
-        if self.interrupted.is_set() or self.killswitch.stopped:
-            if assessment:
-                assessment.cancel()
-            return
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
         s.cmd_id = f"c_{s.serial:012d}"
-        await s.emit("computer.safety.started", cmd_id=s.cmd_id)
-        await super()._dispatch(cmd, timing, frame, assessment)
         timing.extra["cmd_id"] = s.cmd_id
+        await s.emit("computer.safety.started", cmd_id=s.cmd_id)
+
+    async def _after_execute(self, cmd, timing, frame):
+        s = self.executor.s
         await self.report(timing)
         error = timing.extra.get("error")
         if error or timing.extra.get("verdict") == "deny":
@@ -212,8 +205,39 @@ class SessionBrain(Brain):
             else:
                 self.killswitch.trigger("command failed or denied")
 
+    async def _present_question(self, question, point_cmd, frame):
+        """Ask over the wire without waiting for a command acknowledgement:
+        the `say` event speaks the question and a point command flies the
+        overlay to the candidate."""
+        s = self.executor.s
+        self.print(f'say: "{question}"')
+        self.said.append(question)
+        await s.emit("say", text=question)
+        if point_cmd is None or frame is None:
+            return
+        if point_cmd.verb == "point_at":
+            point_cmd = self._snap(point_cmd)
+        s.serial += 1
+        cmd_id = f"c_{s.serial:012d}"
+        item = dict(
+            cmd_id=cmd_id,
+            line=point_cmd.raw,
+            seq=frame.seq,
+            frame_seq=frame.seq,
+            mode=s.mode,
+        )
+        if point := target(point_cmd, frame):
+            item["target"] = point
+        if point_cmd.verb in ELEMENT_REF_VERBS:
+            if point_cmd.args.get("table") is None:
+                return
+            item["element"] = dict(table=point_cmd.args["table"], n=point_cmd.args["el"])
+        await s.emit("computer.commands", cmds=[item])
+
     async def report(self, timing):
         c = timing.clocks()
+        if "cmd_id" not in timing.extra:
+            return
         await self.executor.s.emit(
             "clock.report",
             cmd_id=timing.extra["cmd_id"],
@@ -224,17 +248,19 @@ class SessionBrain(Brain):
             disp=c["dispatch"],
             app=c["app_response"],
             fb=c["feedback"],
+            confidence=timing.extra.get("confidence"),
         )
+        timing.extra["reported"] = (timing.app_response_t, timing.feedback_t, timing.extra.get("confidence"))
 
     async def report_updates(self):
-        """Re-send clocks that gained app response or feedback since."""
+        """Re-send clocks that gained app response, feedback or confidence since."""
         for t in self.timings:
-            if t.app_response_t is not None and t.extra.get("reported") != (
-                t.app_response_t,
-                t.feedback_t,
-            ):
+            if "cmd_id" not in t.extra:
+                continue
+            mark = (t.app_response_t, t.feedback_t, t.extra.get("confidence"))
+            if (t.app_response_t is not None or t.extra.get("confidence") is not None) and t.extra.get("reported") != mark:
                 await self.report(t)
-                t.extra["reported"] = (t.app_response_t, t.feedback_t)
+                t.extra["reported"] = mark
 
     async def _turn(self, turn):
         result = await super()._turn(turn)

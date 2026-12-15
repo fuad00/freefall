@@ -6,7 +6,7 @@ import math
 import struct
 import uuid
 from contextlib import AsyncExitStack
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from io import BytesIO
 
 from PIL import Image
@@ -38,6 +38,17 @@ class NoModel:
 
     def stream(self, *args, **kwargs):
         raise RuntimeError("instant commands never call a model")
+
+
+@dataclass
+class PendingSessionClarification:
+    """A low-confidence question the brain asked; the next yes/no answers it."""
+
+    brain: object
+    task_title: str
+    mode: str | None = None
+    provider: str | None = None
+    decider: str | None = None
 
 
 def _point(value):
@@ -85,6 +96,10 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        self.act_min_confidence = getattr(cfg, "act_min_confidence", 0.6)
+        self.pending_clarification = None  # PendingSessionClarification | None
+        self._replan_feedback = None
+        self._plan_args = {}
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -191,6 +206,11 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
+        if "act_min_confidence" in data and data["act_min_confidence"] is not None:
+            value = data["act_min_confidence"]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0.0 <= value <= 1.0):
+                raise ValueError("invalid act_min_confidence")
+            self.act_min_confidence = float(value)
         await self.emit(
             "session.created",
             session=self.id,
@@ -429,8 +449,12 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                act_min_confidence=self.act_min_confidence,
             ),
         )
+        if self._replan_feedback:
+            b.feedback.append(self._replan_feedback)
+            self._replan_feedback = None
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
@@ -449,6 +473,8 @@ class Session:
         if not text.strip():
             raise ValueError("empty task")
         self.validate_mode(mode or self.mode)
+        if key is None and provider is None and self.pending_clarification is not None:
+            return await self._answer_clarification(text, mode=mode, provider=provider, decider=decider)
         # Instant commands ("scroll down", "next tab", ...) run without a model.
         # A task re-activated from the list or sent to a named provider is
         # always planned by the model.
@@ -467,6 +493,7 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        self._plan_args = {"provider": provider, "decider": decider, "mode": mode or self.mode}
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
@@ -474,6 +501,61 @@ class Session:
         self.current = t.id
         self.job = asyncio.create_task(self.plan(b, t))
         return self.describe(t)
+
+    @staticmethod
+    def _yes_reply(text: str) -> bool:
+        s = text.strip().lower()
+        return s in {"yes", "y", "yeah", "yep", "ok", "okay", "sure", "correct", "confirm", "do it"} or s.startswith("yes ")
+
+    async def _answer_clarification(self, text, mode=None, provider=None, decider=None):
+        pending = self.pending_clarification
+        self.pending_clarification = None
+        if self._yes_reply(text):
+            t = self.tasks.add(pending.task_title, activate=True)
+            if self.telemetry:
+                self.telemetry.event("task_start", task_id=t.id, mode=self.mode)
+            self.stopped.discard(t.id)
+            self.current = t.id
+            self.job = asyncio.create_task(self._run_clarified_yes(pending, t))
+            return self.describe(t)
+        message = "User said no to the candidate target; replan and pick another target."
+        stripped = text.strip()
+        if stripped.lower() not in {"no", "n", "nope", "nah", "cancel", "stop", "wrong"}:
+            message += f" The user said: {stripped!r}."
+        self._replan_feedback = message
+        return await self.start(
+            pending.task_title,
+            mode=mode or pending.mode,
+            provider=provider or pending.provider,
+            decider=decider or pending.decider,
+        )
+
+    async def _run_clarified_yes(self, pending, t):
+        try:
+            await self.publish_tasks()
+            await self.label("Thinking")
+            async with asyncio.timeout(self.cfg.max_seconds):
+                await pending.brain.answer_clarification("yes")
+            timing = pending.brain.timings[-1] if pending.brain.timings else None
+            failed = timing is not None and (
+                timing.extra.get("error") or timing.extra.get("verdict") == "deny"
+            )
+            if failed:
+                self.stopped.add(t.id)
+                await self.emit("error", code="task", message="Confirmed command did not run")
+            else:
+                self.tasks.note("confirmed candidate target", t.id)
+        except TimeoutError:
+            self.stopped.add(t.id)
+            self.tasks.note("Task exceeded its time limit", t.id)
+            await self.emit("error", code="timeout", message="Task exceeded its time limit")
+        except Exception:
+            self.stopped.add(t.id)
+            await self.emit("error", code="task", message="Task failed")
+        self.tasks.done(t.id)
+        self.current = None
+        await self.publish_tasks()
+        await self.label("Listening")
 
     async def fresh(self):
         if self.fresh_after is not None:
@@ -492,9 +574,19 @@ class Session:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
+            if result.status == "asked" and getattr(b, "pending_clarification", None) is not None:
+                args = getattr(self, "_plan_args", {})
+                self.pending_clarification = PendingSessionClarification(
+                    brain=b,
+                    task_title=t.title,
+                    mode=args.get("mode"),
+                    provider=args.get("provider"),
+                    decider=args.get("decider"),
+                )
             self.tasks.note(result.summary or result.status, t.id)
             # "asked": the model put a question to the user (spoken as a say
-            # line); the user answers with a new request. Not a failure.
+            # line) or a low-confidence target question; the user answers with
+            # a new request or yes/no. Not a failure.
             if result.status not in ("done", "asked"):
                 self.stopped.add(t.id)
                 await self.emit(
@@ -666,6 +758,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        self.pending_clarification = None
         self.audio.clear()
         if self.live is not None:
             self.live.cancel_tools()

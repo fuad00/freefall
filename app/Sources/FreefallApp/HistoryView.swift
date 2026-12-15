@@ -136,6 +136,11 @@ struct HistoryView: View {
         .accessibilityHidden(true)
     }
 
+    /// Confidence shown next to a resolved target's action: "85% confidence".
+    static func confidenceText(_ confidence: Double?) -> String? {
+        confidence.map { "\(Int(($0 * 100).rounded()))% confidence" }
+    }
+
     func actionRow(_ n: Int, _ s: Step, scale: Double) -> some View {
         let values = [s.see, s.send, s.think, s.act, s.app, s.check].map { $0 ?? 0 }
         let width: Double = 230
@@ -143,7 +148,12 @@ struct HistoryView: View {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                    if let confidence = Self.confidenceText(s.confidence) {
+                        Text(confidence).font(T.caption).foregroundStyle(P.hold).lineLimit(1)
+                    }
+                }
             }
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)
