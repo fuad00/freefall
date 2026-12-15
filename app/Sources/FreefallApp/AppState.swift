@@ -190,15 +190,16 @@ final class AppState: ObservableObject {
 
     @Published var status: ConnectionStatus = .off {
         didSet {
-            if status != .connected && handsFree { setHandsFree(false) }
+            if status != .connected && handsFree { pauseForReconnect() }
             if handsFreePending, case .unreachable(let why) = status {
-                handsFreePending = false
+                handsFreeState = handsFreeState.afterFailure
                 handsFreeNote = why
             }
         }
     }
-    @Published var handsFreePending = false
-    @Published var handsFree = false
+    @Published var handsFreeState = HandsFreeState.off
+    var handsFreePending: Bool { handsFreeState.pending }
+    var handsFree: Bool { handsFreeState == .active }
     @Published var handsFreeNote: String?
     var detector = PhraseDetector()
     var localVoiceSession = false
@@ -387,15 +388,15 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect(forHandsFree: Bool = false) {
-        if handsFree || handsFreePending { setHandsFree(false) }
-        handsFreePending = forHandsFree
+        if forHandsFree && handsFreeState == .off { handsFreeState = .requested }
+        pauseForReconnect()
         let attempt = UUID()
         connectionAttempt = attempt
         session?.close()
         session = nil
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
-            handsFreePending = false
+            setHandsFree(false)
             status = .off
             needsDisclosure = true
             showDisclosure()
@@ -448,7 +449,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        if handsFree || handsFreePending { setHandsFree(false) }
+        pauseForReconnect()
         if provider == "Custom" {
             setLive(false)
             if model.isEmpty || BrainLaunch.compatibleURL(compatibleURL) == nil {
@@ -504,7 +505,7 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = c.session
             if self.handsFreePending {
-                self.handsFreePending = false
+                self.handsFreeState = .off
                 self.beginHandsFree()
             }
             let queued = self.pendingText
@@ -515,8 +516,16 @@ final class AppState: ObservableObject {
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
+            let retry = self.status == .connected && self.handsFreeState != .off
             self.status = .unreachable(why)
             self.failPending(why)
+            if retry {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak s] in
+                    guard let self, let s, self.session === s, self.handsFreePending,
+                          case .unreachable = self.status else { return }
+                    self.connect()
+                }
+            }
             if self.live { self.endLive(notify: false) }
         }
         s.events.liveState = { [weak self, weak s] l in

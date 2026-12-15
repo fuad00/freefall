@@ -17,3 +17,16 @@ struct HandsFreeStartTests {
         #expect(action(.connected) == .start)
     }
 }
+
+extension HandsFreeStartTests {
+    @Test func onlyAnEnabledMicResumesAfterModeChanges() {
+        let active = HandsFreeState.active.reconnecting(eligible: true)
+        #expect(active == .suspended)
+        #expect(active.pending)
+        #expect(active.reconnecting(eligible: true).pending)
+        #expect(active.afterFailure.reconnecting(eligible: true).pending)
+        #expect(!HandsFreeState.off.reconnecting(eligible: true).pending)
+        #expect(!HandsFreeState.requested.afterFailure.reconnecting(eligible: true).pending)
+        #expect(active.reconnecting(eligible: false) == .off)
+    }
+}

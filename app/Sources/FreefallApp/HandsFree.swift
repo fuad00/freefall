@@ -9,7 +9,7 @@ struct HandsFreeToggle: View {
     var body: some View {
         Toggle(isOn: Binding(get: { state.handsFree || state.handsFreePending }, set: state.setHandsFree)) {
             VStack(alignment: .leading, spacing: 3) {
-                Label(state.handsFreePending ? "Подключение…" : "Слушать без клавиш", systemImage: state.handsFree ? "mic.fill" : "mic")
+                Label(state.handsFreePending ? "Микрофон на паузе" : "Слушать без клавиш", systemImage: state.handsFree ? "mic.fill" : "mic")
                     .font(T.label)
                 Text(state.handsFreeNote ?? "После паузы любая фраза рядом станет командой. Текст получит ваш сервер.")
                     .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
@@ -17,6 +17,20 @@ struct HandsFreeToggle: View {
         }
         .toggleStyle(.switch).controlSize(.small)
     }
+}
+
+/// In memory only. A failed first activation must not arm a later connection.
+enum HandsFreeState: Equatable {
+    case off, requested, active, suspended
+
+    var pending: Bool { self == .requested || self == .suspended }
+
+    func reconnecting(eligible: Bool) -> Self {
+        guard eligible else { return .off }
+        return self == .active ? .suspended : self
+    }
+
+    var afterFailure: Self { self == .requested ? .off : self }
 }
 
 enum HandsFreeStart: Equatable {
@@ -31,16 +45,28 @@ enum HandsFreeStart: Equatable {
 }
 
 extension AppState {
-    func setHandsFree(_ on: Bool) {
-        handsFreeNote = nil
-        if !on {
-            handsFreePending = false
-            guard handsFree else { return }
-            handsFree = false
+    func transitionVoice(to next: HandsFreeState) {
+        guard next != handsFreeState else { return }
+        let recording = handsFree
+        handsFreeState = next
+        if recording {
             micGeneration = UUID()
             mic.stop()
             detector = PhraseDetector()
             echoFrames = 0
+        }
+    }
+
+    func pauseForReconnect() {
+        let eligible = provider == "Custom" && autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil
+        transitionVoice(to: handsFreeState.reconnecting(eligible: eligible))
+        if handsFreePending { handsFreeNote = "После подключения микрофон включится автоматически." }
+    }
+
+    func setHandsFree(_ on: Bool) {
+        handsFreeNote = nil
+        if !on {
+            transitionVoice(to: .off)
             return
         }
         guard !handsFree, !handsFreePending else { return }
@@ -60,7 +86,7 @@ extension AppState {
         switch HandsFreeStart.action(status: status, hasSession: session != nil,
                                      stopped: session?.stopped == true, owned: localVoiceSession,
                                      matches: brain.running && brain.spec == providerSpec) {
-        case .wait: handsFreePending = true
+        case .wait: handsFreeState = .requested
         case .reconnect: connect(forHandsFree: true)
         case .start: beginHandsFree()
         }
@@ -68,6 +94,7 @@ extension AppState {
 
     /// One attempt only. An external brain must never receive continuous microphone audio.
     func beginHandsFree() {
+        handsFreeNote = nil
         guard status == .connected, provider == "Custom", disclosureAccepted, !live, !listening,
               autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
               localVoiceSession, brain.running, brain.spec == providerSpec, session?.stopped == false else {
@@ -95,15 +122,16 @@ extension AppState {
         }
         do {
             try mic.start()
-            handsFree = true
+            handsFreeState = .active
         } catch {
             handsFreeNote = "Не удалось открыть микрофон."
         }
     }
 
     private func receiveHandsFree(_ chunk: Data) {
-        guard localVoiceSession, let session, !session.stopped, status == .connected, provider == "Custom",
-              brain.running, disclosureAccepted else { setHandsFree(false); return }
+        guard localVoiceSession, provider == "Custom", disclosureAccepted else { setHandsFree(false); return }
+        guard brain.running, status == .connected, let session else { pauseForReconnect(); return }
+        guard !session.stopped else { setHandsFree(false); return }
         // Suppress our own spoken replies, including their trailing room echo.
         if (session.speaker as? SystemSpeech)?.isSpeaking == true || session.busy ||
             label == .thinking || label == .working || label == .waiting || label == .paused {
