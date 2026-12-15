@@ -5,6 +5,7 @@ mic audio and screen frames go in continuously, and events come out (user and
 agent transcripts, agent audio, function calls, barge-in, usage). The
 `LiveAgent` (agent.py) turns function calls into Freefall line commands.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -56,8 +57,8 @@ class Usage:
 class LiveEvent:
     """One thing that happened in the live session.
 
-    kind: transcript_in | transcript_out | audio_out | tool_call | interrupted |
-          activity | turn_complete | usage | error | closed
+    kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
+          interrupted | activity | turn_complete | usage | error | closed
     """
 
     kind: str

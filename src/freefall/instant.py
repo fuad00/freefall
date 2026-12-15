@@ -2,13 +2,16 @@
 
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
+    scroll down a [full] page | page down | scroll up 2 pages | half a page
+                               -> scroll X Y 0 DY   (a page is 85% of the frame height)
     next tab | previous tab    -> press control+tab | press control+shift+tab
-    zoom in | zoom out         -> press cmd+= | press cmd+-
+    zoom in | zoom out         -> press cmd+= | press cmd+-   (ctrl on Windows and Linux)
     press <key chord>          -> press <chord>
     click | double click | right click   -> at the pointer
     type <text>                -> type "<text>"
     again | a little more      -> within 15 s of a scroll: the same scroll
                                   (a little more: half of it)
+    another page | one more page -> the same scroll again within 15 s, else one page down
 
 A match becomes ordinary command lines. The session runs them through the
 safety gate and its mode (dry-run, background, drive) exactly like lines a
@@ -17,6 +20,7 @@ these ("open the settings and turn on dark mode", "type a reply to Anna"),
 returns None and goes to the model as before. No model, network or key is
 needed for a match.
 """
+
 from __future__ import annotations
 
 import math
@@ -24,6 +28,7 @@ import re
 from dataclasses import dataclass
 
 from .act.keys import parse_combo
+from .platforms import resolve_platform
 from .commands import MAX_TYPE_CHARS, quote
 
 REPEAT_WINDOW_S = 15.0
@@ -31,9 +36,13 @@ NOTCH_PX = 120  # one scroll notch: 3 lines of 40 px in screenshot space
 DEFAULT_NOTCHES = 3
 MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
+PAGE_FRACTION = 0.85  # a page: this much of the frame height, so a little context stays
+MAX_PAGES = 10
 
 # Words that make a phrase a task for the model rather than an instant command.
-_TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
+_TASKY = re.compile(
+    r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I
+)
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
 _POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
@@ -41,6 +50,15 @@ _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
 )
+_NUM = {"a": 1, "one": 1, "1": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+_PAGE_SCROLL = re.compile(
+    r"^(?:scroll|go|move)\s+(up|down)\s+(?:by\s+)?"
+    r"(?:(half)\s+(?:a\s+|of\s+a\s+)?|(a|one|two|three|four|five|\d{1,2})\s+(?:full\s+|whole\s+|entire\s+)?)"
+    r"(?:page|screen)s?$",
+    re.I,
+)
+_PAGE_KEY = re.compile(r"^page\s+(up|down)$", re.I)
+_ANOTHER_PAGE = re.compile(r"^(?:another|one\s+more|next)\s+(?:full\s+)?(?:page|screen)$|^another(?:\s+one)?$", re.I)
 _TAB = re.compile(r"^(?:(?:go|switch)\s+to\s+)?(?:the\s+)?(next|previous|prev)\s+tab$", re.I)
 _ZOOM = re.compile(r"^zoom\s+(in|out)$", re.I)
 _CLICK = re.compile(r"^(double[\s-]?click|right[\s-]?click|click)(?:\s+(?:here|there|it|that))?$", re.I)
@@ -65,12 +83,13 @@ class Intent:
     button: str = "left"
     count: int = 1
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
+    pages: float = 0.0  # scroll: signed pages (down > 0); plan() turns it into pixels of the frame
 
 
 def _clean(text: str) -> str:
     s = text.strip().replace("’", "'")
     s = _POLITE.sub("", s)
-    s = re.sub(r"\s+please$", "", s, flags=re.I)
+    s = re.sub(r",?\s+please[.!]*$", "", s, flags=re.I)
     return s.rstrip(" .!").strip()
 
 
@@ -83,11 +102,18 @@ def _quoted(s: str) -> str | None:
     return None
 
 
-def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: float | None = None) -> Intent | None:
+def match(
+    text: str,
+    *,
+    last_scroll: tuple[float, int, int] | None = None,
+    now: float | None = None,
+    platform: str | None = None,
+) -> Intent | None:
     """The instant command `text` asks for, or None (send it to the model).
 
     `last_scroll` is (time, dx, dy) of the last scroll that ran in this
     session; "again" and "a little more" match only within 15 s of it.
+    `platform` (session.create; None: the brain's own OS): zoom uses ctrl off macOS.
     """
     if not isinstance(text, str) or "\n" in text.strip() or len(text) > MAX_TYPE_CHARS + 16:
         return None
@@ -142,6 +168,29 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             notches = 8 if "lot" in word else DEFAULT_NOTCHES if word == "more" else 1
         return Intent("scroll", dy=sign * notches * NOTCH_PX)
 
+    m = _PAGE_SCROLL.match(low)
+    if m:
+        sign = 1 if m.group(1) == "down" else -1
+        if m.group(2):
+            return Intent("scroll", pages=sign * 0.5)
+        n = _NUM.get(m.group(3)) or int(m.group(3))
+        if not 1 <= n <= MAX_PAGES:
+            return None
+        return Intent("scroll", pages=float(sign * n))
+
+    m = _PAGE_KEY.match(low)
+    if m:
+        return Intent("scroll", pages=1.0 if m.group(1) == "down" else -1.0)
+
+    if _ANOTHER_PAGE.match(low):
+        if last_scroll is not None and now is not None:
+            t, dx, dy = last_scroll
+            if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+                return Intent("repeat", dx=dx, dy=dy)
+        if low.startswith("another") and "page" not in low and "screen" not in low:
+            return None  # a bare "another" means nothing without a scroll just before
+        return Intent("scroll", pages=1.0)
+
     m = _TAB.match(low)
     if m:
         keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
@@ -149,7 +198,8 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
 
     m = _ZOOM.match(low)
     if m:
-        return Intent("press", keys=("cmd", "=") if m.group(1) == "in" else ("cmd", "-"))
+        shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
+        return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
 
     if verb == "press" and rest:
         chord = re.sub(r"^(the\s+)", "", rest, flags=re.I)
@@ -201,7 +251,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
     x, y = pointer if pointer is not None else (width // 2, height // 2)
     k = intent.kind
     if k == "scroll":
-        return [f"scroll {x} {y} {intent.dx} {intent.dy}"]
+        dy = intent.dy
+        if intent.pages:
+            dy = int(math.copysign(max(NOTCH_PX, round(abs(intent.pages) * height * PAGE_FRACTION)), intent.pages))
+        return [f"scroll {x} {y} {intent.dx} {dy}"]
     if k == "repeat":
         return [f"scroll {x} {y} {_scaled(intent.dx, intent.scale)} {_scaled(intent.dy, intent.scale)}"]
     if k == "press":
@@ -212,8 +265,10 @@ def plan(intent: Intent, width: int, height: int, pointer: tuple[int, int] | Non
         return ["open " + quote(intent.text)]
     if k == "click":
         if pointer is None:
-            raise InstantError("Point at what to click, then hold the talk keys and say “click”: "
-                               "the pointer is not over the screen Freefall sees.")
+            raise InstantError(
+                "Point at what to click, then hold the talk keys and say “click”: "
+                "the pointer is not over the screen Freefall sees."
+            )
         if intent.count == 2:
             return [f"double {x} {y}"]
         return [f"click {x} {y}" + (" right" if intent.button == "right" else "")]

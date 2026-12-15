@@ -1,4 +1,5 @@
 """Energy VAD with adaptive noise floor and hangover. Pure Python."""
+
 from __future__ import annotations
 
 import array

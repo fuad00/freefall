@@ -8,6 +8,7 @@ explicit client barge-in cancellation, and configures both
 `contextWindowCompression` and `sessionResumption` so audio+video sessions
 survive past the 2-minute uncompressed limit and 10-minute socket lifetime.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -23,6 +24,8 @@ import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from ..config import ws_proxy
+from ..redact import redact
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 DEFAULT_MODEL = "gemini-4-live"
@@ -114,6 +117,8 @@ def build_setup_message(
     if system_instruction:
         setup["systemInstruction"] = {"parts": [{"text": system_instruction}]}
     if tools:
+        # Deeper thinking on gemini-4-live (LOW/MEDIUM/HIGH) requires NON_BLOCKING declarations.
+        non_blocking = bool(cfg.thinking_level and cfg.thinking_level.strip().upper() in {"LOW", "MEDIUM", "HIGH"})
         setup["tools"] = [
             {
                 "functionDeclarations": [
@@ -121,6 +126,7 @@ def build_setup_message(
                         "name": t.name,
                         "description": t.description,
                         **({"parameters": t.parameters} if t.parameters else {}),
+                        **({"behavior": "NON_BLOCKING"} if non_blocking else {}),
                     }
                     for t in tools
                 ]
@@ -250,6 +256,7 @@ class GeminiLiveSession:
             url,
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
+            proxy=ws_proxy(url),
         )
         self._ws = await self._ws_cm.__aenter__()
         if timing is not None:
@@ -266,16 +273,26 @@ class GeminiLiveSession:
         await self._send_json(setup_msg)
         await self._await_setup_complete()
 
+    def _ws_closed_error(self, exc: ConnectionClosed) -> ProviderError:
+        close = exc.rcvd or exc.sent
+        code = close.code if close is not None else 1006
+        reason = redact((close.reason or "").strip(), (self._key,)) if close is not None else ""
+        detail = f"code={code}, reason={reason}" if reason else f"code={code}"
+        return ProviderError(f"Gemini Live WebSocket closed ({detail})")
+
     async def _await_setup_complete(self) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
         while True:
             remaining = max(0.1, deadline - self._clock())
-            raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            try:
+                raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            except ConnectionClosed as exc:
+                raise self._ws_closed_error(exc) from exc
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live setup error: {status}")
+                raise ProviderError(f"Gemini Live setup error: {redact(str(status), (self._key,))}")
             if "setupComplete" in msg or "setup_complete" in msg:
                 return
 
@@ -339,7 +356,7 @@ class GeminiLiveSession:
             except ConnectionClosed as exc:
                 if not self._closed and self.state.valid_handle(self._clock()) and await self._rotate():
                     continue
-                raise ProviderError(f"Gemini Live WebSocket closed (code={exc.code})") from exc
+                raise self._ws_closed_error(exc) from exc
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             return msg
@@ -506,7 +523,7 @@ class GeminiLiveSession:
             except ConnectionClosed as exc:
                 if await self.reconnect(timing=timing):
                     continue
-                raise ProviderError(f"Gemini Live WebSocket closed (code={exc.code})") from exc
+                raise self._ws_closed_error(exc) from exc
 
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
@@ -677,6 +694,7 @@ class GeminiLiveProvider:
 
             # Stream concurrent live screen frames if caller supplied an async iterator.
             if frames is not None:
+
                 async def _pump_frames() -> None:
                     async for frame in frames:
                         await session.send_frame(frame, wait=False)

@@ -5,6 +5,7 @@ The CLI runs several `asyncio.run()` blocks (doctor --ping, bench --provider),
 so a client created in one loop used to be handed to the next loop, where
 httpx fails with "Event loop is closed" before sending anything.
 """
+
 import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -85,6 +86,7 @@ def test_pooled_client_is_not_reused_across_event_loops():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/v1/chat"
     try:
+
         async def call():
             return await post_json(url, headers={}, payload={"q": 1})
 
@@ -94,3 +96,36 @@ def test_pooled_client_is_not_reused_across_event_loops():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_loopback_forms_that_skip_the_proxy():
+    from freefall.config import _is_loopback, ws_proxy
+
+    # IPv4-mapped IPv6 and a fully qualified "localhost." are this Mac too.
+    for host in (
+        "localhost",
+        "LOCALHOST.",
+        "localhost.",
+        "127.0.0.1",
+        "127.9.9.9",
+        "::1",
+        "[::1]",
+        "::ffff:127.0.0.1",
+        "[::ffff:127.0.0.1]",
+    ):
+        assert _is_loopback(host), host
+    for host in ("", None, "localhost.example.com", "10.0.0.1", "::ffff:10.0.0.1", "8.8.8.8", "example.com."):
+        assert not _is_loopback(host), host
+    assert ws_proxy("wss://[::ffff:127.0.0.1]:9/v1") is None
+    assert ws_proxy("wss://localhost.:9/v1") is None
+    assert ws_proxy("wss://api.example/v1") is True
+
+    # httpx clients follow the same rule: no proxy for these hosts.
+    async def check():
+        try:
+            assert not client("http://[::ffff:127.0.0.1]:8080").trust_env
+            assert not client("http://localhost.:8080").trust_env
+        finally:
+            await aclose_all()
+
+    asyncio.run(check())

@@ -9,6 +9,7 @@ Order, cheapest first:
 The live model never sends raw coordinates it is unsure of: it names the
 target and this module finds it.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +24,16 @@ from ..providers.base import Message
 from ..types import Frame
 
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
-BUTTON_ROLES = {"AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTab", "AXMenuItem"}
+BUTTON_ROLES = {
+    "AXButton",
+    "AXMenuButton",
+    "AXPopUpButton",
+    "AXLink",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXTab",
+    "AXMenuItem",
+}
 ROLE_WORDS: dict[str, set[str]] = {
     "field": TEXT_ROLES,
     "box": TEXT_ROLES,
@@ -38,12 +48,57 @@ ROLE_WORDS: dict[str, set[str]] = {
     "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
 }
 ORDINALS = {
-    "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
-    "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
+    "first": 1,
+    "1st": 1,
+    "second": 2,
+    "2nd": 2,
+    "third": 3,
+    "3rd": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+    "sixth": 6,
+    "6th": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
     "last": -1,
 }
-STOP = {"the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one", "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window", "click", "open", "press", "tap"}
-INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+STOP = {
+    "the",
+    "a",
+    "an",
+    "on",
+    "in",
+    "of",
+    "to",
+    "at",
+    "for",
+    "please",
+    "that",
+    "this",
+    "it",
+    "one",
+    "item",
+    "element",
+    "named",
+    "called",
+    "labeled",
+    "with",
+    "list",
+    "page",
+    "screen",
+    "window",
+    "click",
+    "open",
+    "press",
+    "tap",
+}
+INTERACTIVE = (
+    TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+)
 
 
 def words(text: str) -> list[str]:
@@ -81,7 +136,9 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2))
+        hit = sum(
+            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
+        )
         s = hit / len(target_words)
     role = c.get("role", "")
     if roles:
@@ -122,7 +179,9 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     for _, c in group:
         counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
-    group = sorted((c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
+    group = sorted(
+        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
+    )
     if not group:
         return None
     i = len(group) - 1 if ordinal == -1 else ordinal - 1
@@ -154,16 +213,22 @@ class ProviderGrounder:
         from ..commands import GRID, NORM1000, coordinate_space, grid_to_frame
 
         grid = coordinate_space(self.provider) == NORM1000  # e.g. Gemini models point on a 0-1000 grid
-        units = (f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)" if grid
-                 else f"in screenshot pixels (the screenshot is {frame.width}x{frame.height})")
+        units = (
+            f"on a 0-{GRID} grid (0 0 top-left, {GRID} {GRID} bottom-right)"
+            if grid
+            else f"in screenshot pixels (the screenshot is {frame.width}x{frame.height})"
+        )
         prompt = (
             f"Click the center of: {target}.\n"
-            f"Reply with exactly one line `click X Y` {units}, or `say \"not found\"` if it is not visible."
+            f'Reply with exactly one line `click X Y` {units}, or `say "not found"` if it is not visible.'
         )
-        msgs = [Message("system", "You are a GUI grounding model. Output one command line only."), Message("user", prompt)]
+        msgs = [
+            Message("system", "You are a GUI grounding model. Output one command line only."),
+            Message("user", prompt),
+        ]
         text = ""
         self.calls += 1
-        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=60):
+        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
             text += chunk
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
@@ -207,8 +272,13 @@ class Resolver:
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
-            int(c["x"] + c["w"] / 2), int(c["y"] + c["h"] / 2), describe(c), via,
-            (time.perf_counter() - t0) * 1000, score, c.get("role", ""),
+            int(c["x"] + c["w"] / 2),
+            int(c["y"] + c["h"] / 2),
+            describe(c),
+            via,
+            (time.perf_counter() - t0) * 1000,
+            score,
+            c.get("role", ""),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:
@@ -219,7 +289,10 @@ class Resolver:
             return None
         # Reading order, numbered, so "second" and "below X" are answerable.
         usable.sort(key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0)))
-        options = [f"{i + 1}. {describe(c)}" + (f" = {c['value'][:40]!r}" if c.get("value") else "") for i, c in enumerate(usable)]
+        options = [
+            f"{i + 1}. {describe(c)}" + (f" = {c['value'][:40]!r}" if c.get("value") else "")
+            for i, c in enumerate(usable)
+        ]
         options.append("none of these")
         q = Question(
             name="target",
@@ -287,6 +360,8 @@ class Resolver:
                 pt = None
             if pt:
                 self.stats["grounder"] += 1
-                return Found(pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7)
+                return Found(
+                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                )
         self.stats["miss"] += 1
         return None

@@ -4,12 +4,14 @@ One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
 sizes and timestamps. Typed text is stored, so treat runs/ as private.
 """
+
 from __future__ import annotations
 
 import json
 import os
 import time
 import uuid
+from codecs import BOM_UTF8
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,9 @@ def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
     """Read events in order, identifying a possibly interrupted final write."""
     with Path(path).open("rb") as fh:
         for lineno, row in enumerate(fh, 1):
+            # Windows PowerShell may prepend a BOM to the file, never to each record.
+            if lineno == 1:
+                row = row.removeprefix(BOM_UTF8)
             if not row.strip():
                 continue
             unterminated = not row.endswith(b"\n")
@@ -65,7 +70,8 @@ def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
                 line = row.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise RunRecordError(
-                    lineno, "invalid UTF-8",
+                    lineno,
+                    "invalid UTF-8",
                     unterminated=unterminated and exc.reason == "unexpected end of data",
                 ) from None
             try:

@@ -1,5 +1,6 @@
 """Scripted provider for tests and offline demos: streams canned text in
 small chunks with optional delays, like a real model."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,15 +9,23 @@ from typing import AsyncIterator, Sequence
 from .base import Frame, Message, StreamTiming, ToolSpec
 
 DEFAULT_SCRIPT = 'open "Safari"\nwait 500\ndone "opened Safari (scripted)"\n'
-# `fake:demo`: the app's first-run dry run. No key, no network, and in dry-run
-# mode the client only plans these events and draws the Drop.
-DEMO_SCRIPT = (
-    'say "This is a dry run. I plan every click and key, and post nothing."\n'
-    "move 640 360\n"
-    "click 640 360\n"
-    'type "hello from Freefall"\n'
-    'done "dry run finished, nothing was sent to your apps"\n'
-)
+
+
+def _demo_script(frame: Frame | None = None) -> str:
+    """Keep the original demo target when it fits, otherwise use the screenshot center."""
+    x, y = 640, 360
+    if frame is not None and (x >= frame.width or y >= frame.height):
+        x, y = frame.width // 2, frame.height // 2
+    return (
+        'say "This is a dry run. I plan every click and key, and post nothing."\n'
+        f"move {x} {y}\n"
+        f"click {x} {y}\n"
+        'type "hello from Freefall"\n'
+        'done "dry run finished, nothing was sent to your apps"\n'
+    )
+
+
+DEMO_SCRIPT = _demo_script()
 SCRIPTS = {"demo": DEMO_SCRIPT}
 
 
@@ -53,6 +62,11 @@ class FakeProvider:
         self.calls.append({"messages": messages, "images": len(images)})
         idx = min(len(self.calls) - 1, len(self.scripts) - 1)
         text = self.scripts[idx]
+        if self.model == "demo" and text == DEMO_SCRIPT and images:
+            # The size comes from the last image sent. That is the screenshot
+            # on the demo's first turn; after an inspect it would be the zoom
+            # crop, so the fallback point is the crop's centre, not the screen's.
+            text = _demo_script(images[-1])
         if self.first_token_s:
             await asyncio.sleep(self.first_token_s)
         self.timing.mark_headers()

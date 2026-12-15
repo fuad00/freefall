@@ -3,71 +3,9 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
+use freefall_client_core::backend::AxAction;
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
-
-/// The longest element value sent to the brain, as on macOS.
-pub const MAX_VALUE_CHARS: usize = 200;
-
-pub fn clip_value(v: &str) -> String {
-    v.chars().take(MAX_VALUE_CHARS).collect()
-}
-
-/// Roles whose ValuePattern value is read (never for a password field).
-pub fn reads_value(role: &str) -> bool {
-    matches!(role, "field" | "combobox" | "slider")
-}
-
-/// A screen rect `[x, y, w, h]` in physical pixels, in pixels of the frame
-/// that shows `region` (same space) scaled to `frame`.
-pub fn to_frame(r: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
-    if region[2] <= 0.0 || region[3] <= 0.0 {
-        return [0, 0, 0, 0];
-    }
-    let (sx, sy) = (f64::from(frame[0]) / region[2], f64::from(frame[1]) / region[3]);
-    [
-        ((r[0] - region[0]) * sx).round() as i64,
-        ((r[1] - region[1]) * sy).round() as i64,
-        (r[2] * sx).round() as i64,
-        (r[3] * sy).round() as i64,
-    ]
-}
-
-/// Whether a freshly read node is the table element the brain named: the
-/// same role and names, and the same frame within a pixel (the check the
-/// session makes before it acts).
-pub fn same_element(e: &AxElement, n: &AxNode) -> bool {
-    e.role == n.role
-        && (e.title.as_ref(), e.label.as_ref(), e.placeholder.as_ref(), e.id.as_ref())
-            == (n.title.as_ref(), n.label.as_ref(), n.placeholder.as_ref(), n.id.as_ref())
-        && (e.x - n.rect[0]).abs() <= 1
-        && (e.y - n.rect[1]).abs() <= 1
-        && (e.w - n.rect[2]).abs() <= 1
-        && (e.h - n.rect[3]).abs() <= 1
-}
-
-/// The UI Automation patterns `press #N` tries, in order. A text field is
-/// focused, as on macOS; nothing here moves the pointer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PressWay {
-    Focus,
-    Invoke,
-    Toggle,
-    Select,
-    ExpandCollapse,
-    DefaultAction,
-}
-
-pub fn press_ways(role: &str) -> &'static [PressWay] {
-    use PressWay::*;
-    match role {
-        "field" => &[Focus],
-        "checkbox" => &[Toggle, Invoke, DefaultAction],
-        "tab" | "radio" | "row" | "cell" => &[Select, Invoke, DefaultAction],
-        "combobox" => &[ExpandCollapse, Invoke, DefaultAction],
-        _ => &[Invoke, Toggle, Select, ExpandCollapse, DefaultAction],
-    }
-}
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -95,7 +33,8 @@ pub fn role(control_type: i32) -> &'static str {
     use control::*;
     match control_type {
         BUTTON | SPLIT_BUTTON => "button",
-        EDIT | DOCUMENT => "field",
+        EDIT => "field",
+        DOCUMENT => "document", // a whole page or document: not a text field for the focus floor
         HYPERLINK => "link",
         TAB_ITEM => "tab",
         MENU_ITEM => "menuitem",
@@ -112,9 +51,64 @@ pub fn role(control_type: i32) -> &'static str {
     }
 }
 
+/// UIA_*PropertyId values the backend's one cache request holds. The value
+/// (ValuePattern.Value) is deliberately not cached: it is read afterwards for
+/// text fields only, and never for a password field or anything under it.
+pub mod property {
+    pub const BOUNDING_RECTANGLE: i32 = 30001;
+    pub const PROCESS_ID: i32 = 30002;
+    pub const CONTROL_TYPE: i32 = 30003;
+    pub const NAME: i32 = 30005;
+    pub const IS_ENABLED: i32 = 30010;
+    pub const AUTOMATION_ID: i32 = 30011;
+    pub const HELP_TEXT: i32 = 30013;
+    pub const IS_PASSWORD: i32 = 30019;
+
+    pub const CACHED: [i32; 8] = [
+        BOUNDING_RECTANGLE,
+        PROCESS_ID,
+        CONTROL_TYPE,
+        NAME,
+        IS_ENABLED,
+        AUTOMATION_ID,
+        HELP_TEXT,
+        IS_PASSWORD,
+    ];
+}
+
+/// Longest field value put in an element table.
+pub const MAX_VALUE_CHARS: usize = 200;
+
+/// Is the value of this element read for the table? Text fields and combo
+/// boxes only, never a password field, never anything under one.
+pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -> bool {
+    !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX)
+}
+
+/// A field value as the table holds it: at most MAX_VALUE_CHARS characters.
+pub fn clip_value(v: &str) -> String {
+    v.chars().take(MAX_VALUE_CHARS).collect()
+}
+
+/// The control patterns an element supports, asked at act time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Patterns {
+    pub invoke: bool,
+    pub toggle: bool,
+    pub selection_item: bool,
+    pub expand_collapse: bool,
+    pub value: bool,
+    /// LegacyIAccessiblePattern: classic Win32 controls that offer none of
+    /// the patterns above still have a default action (from public #75).
+    pub default_action: bool,
+}
+
 /// The UIA properties the backend caches for each element.
 #[derive(Debug, Clone, Default)]
 pub struct UiaElement {
+    /// Index of the live IUIAutomationElement in the backend's store.
+    pub handle: usize,
+    pub patterns: Patterns,
     pub control_type: i32,
     pub name: String,
     pub automation_id: String,
@@ -147,10 +141,125 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         value: if e.is_password { None } else { e.value.clone() },
         enabled: e.is_enabled,
         secure: e.is_password,
-        owner: start_time(e.process_id).map(|start_time| TargetBinding { pid: e.process_id, start_time }),
+        owner: start_time(e.process_id).map(|start_time| TargetBinding {
+            pid: e.process_id,
+            start_time,
+        }),
         rect: e.rect,
-        children: if e.is_password { Vec::new() } else { e.children.iter().map(|c| to_ax(c, start_time)).collect() },
+        children: if e.is_password {
+            Vec::new()
+        } else {
+            e.children.iter().map(|c| to_ax(c, start_time)).collect()
+        },
     }
+}
+
+/// A BoundingRectangle (`[left, top, width, height]` in screen pixels) to
+/// pixels of the frame that shows `region` (global points; on Windows the
+/// client is per-monitor DPI aware, so points are physical pixels) at `frame`.
+pub fn frame_rect(screen: [f64; 4], region: [f64; 4], frame: [u32; 2]) -> [i64; 4] {
+    let sx = frame[0] as f64 / region[2];
+    let sy = frame[1] as f64 / region[3];
+    [
+        ((screen[0] - region[0]) * sx).round() as i64,
+        ((screen[1] - region[1]) * sy).round() as i64,
+        (screen[2] * sx).round() as i64,
+        (screen[3] * sy).round() as i64,
+    ]
+}
+
+/// The live element the session picked from the table: walked with the same
+/// rules as the table (other processes and password subtrees skipped), same
+/// role and names, rect within a pixel. None when it is gone.
+pub fn locate<'a>(
+    roots: &'a [UiaElement],
+    el: &AxElement,
+    start_time: &dyn Fn(u32) -> Option<u64>,
+    target: TargetBinding,
+) -> Option<&'a UiaElement> {
+    fn walk<'a>(
+        e: &'a UiaElement,
+        el: &AxElement,
+        start_time: &dyn Fn(u32) -> Option<u64>,
+        target: TargetBinding,
+    ) -> Option<&'a UiaElement> {
+        if e.is_password || start_time(e.process_id) != Some(target.start_time) || e.process_id != target.pid {
+            return None;
+        }
+        let n = to_ax(
+            &UiaElement {
+                children: Vec::new(),
+                ..e.clone()
+            },
+            start_time,
+        );
+        let close = |a: i64, b: i64| (a - b).abs() <= 1;
+        if n.role == el.role
+            && (n.title.as_ref(), n.label.as_ref(), n.id.as_ref())
+                == (el.title.as_ref(), el.label.as_ref(), el.id.as_ref())
+            && close(n.rect[0], el.x)
+            && close(n.rect[1], el.y)
+            && close(n.rect[2], el.w)
+            && close(n.rect[3], el.h)
+        {
+            return Some(e);
+        }
+        e.children.iter().find_map(|c| walk(c, el, start_time, target))
+    }
+    roots.iter().find_map(|r| walk(r, el, start_time, target))
+}
+
+/// What the backend does through UI Automation for one action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiaAct {
+    Invoke,
+    Toggle,
+    Select,
+    Expand,
+    /// LegacyIAccessiblePattern.DoDefaultAction: the last press fallback.
+    DefaultAction,
+    Focus,
+    /// ValuePattern.SetValue with the whole new value.
+    SetValue(String),
+}
+
+impl UiaAct {
+    /// `observed.via` for the result.
+    pub fn via(&self) -> &'static str {
+        match self {
+            UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => "ax-press",
+            UiaAct::Focus => "ax-focus",
+            UiaAct::SetValue(_) => "ax-value",
+        }
+    }
+}
+
+/// Pick the pattern for an action, without the pointer. `current` is the
+/// field's ValuePattern.Value read just before (never for a password field);
+/// typed text is appended to it.
+pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>) -> Result<UiaAct, String> {
+    if e.is_password {
+        return Err("bad_command: secure text fields are never read or typed by element".into());
+    }
+    let p = e.patterns;
+    let field = matches!(role(e.control_type), "field" | "combobox" | "document");
+    Ok(match action {
+        AxAction::Focus => UiaAct::Focus,
+        AxAction::Press if p.invoke => UiaAct::Invoke,
+        AxAction::Press if p.toggle => UiaAct::Toggle,
+        AxAction::Press if p.selection_item => UiaAct::Select,
+        AxAction::Press if p.expand_collapse => UiaAct::Expand,
+        // "press #N" on a text field focuses it (the planner prompt says so).
+        AxAction::Press if field => UiaAct::Focus,
+        // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
+        AxAction::Press if p.default_action => UiaAct::DefaultAction,
+        AxAction::Press => return Err("bad_command: element has no press action".into()),
+        AxAction::Insert(text) if p.value => {
+            let current = current.ok_or("bad_command: could not read the current field value")?;
+            UiaAct::SetValue(format!("{current}{text}"))
+        }
+        AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
+    })
 }
 
 #[cfg(test)]
@@ -159,10 +268,26 @@ mod tests {
     use freefall_client_core::privacy::element_table;
 
     #[test]
+    fn a_document_is_not_a_text_field() {
+        // The brain treats "field" as a text field that keeps focus; a
+        // Document is a whole web page or document.
+        assert_eq!(role(control::DOCUMENT), "document");
+        assert_eq!(role(control::EDIT), "field");
+    }
+
+    #[test]
     fn maps_controls_and_never_lists_password_fields_or_other_processes() {
-        let me = TargetBinding { pid: 10, start_time: 99 };
+        let me = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
         let el = |control_type, name: &str, pid, rect| UiaElement {
-            control_type, name: name.into(), is_enabled: true, process_id: pid, rect, ..Default::default()
+            control_type,
+            name: name.into(),
+            is_enabled: true,
+            process_id: pid,
+            rect,
+            ..Default::default()
         };
         let mut pw = el(control::EDIT, "Password", 10, [0, 40, 100, 20]);
         pw.is_password = true;
@@ -178,65 +303,179 @@ mod tests {
         let node = to_ax(&window, &start);
         assert_eq!(node.children[1].value, None);
         let (table, _) = element_table(&[node], me, [400, 300]);
-        let names: Vec<_> = table.iter().map(|e| (e.role.as_str(), e.title.clone().unwrap())).collect();
+        let names: Vec<_> = table
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.clone().unwrap()))
+            .collect();
         assert_eq!(names, vec![("field", "User".to_string()), ("button", "OK".to_string())]);
         assert_eq!(role(control::SPLIT_BUTTON), "button");
         assert_eq!(role(12345), "group");
     }
 
     #[test]
-    fn maps_screen_rects_into_frame_pixels() {
-        // A 1000x500 region at (200, 100) shown in a 500x250 frame.
-        let region = [200.0, 100.0, 1000.0, 500.0];
-        assert_eq!(to_frame([300.0, 200.0, 100.0, 40.0], region, [500, 250]), [50, 50, 50, 20]);
-        assert_eq!(to_frame([200.0, 100.0, 1000.0, 500.0], region, [1000, 500]), [0, 0, 1000, 500]);
-        // Left of the region: negative, so the element table drops it.
-        assert_eq!(to_frame([0.0, 0.0, 10.0, 10.0], region, [1000, 500]), [-200, -100, 10, 10]);
-        assert_eq!(to_frame([0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 0.0, 0.0], [10, 10]), [0, 0, 0, 0]);
+    fn rects_map_into_the_frame() {
+        // A 2560-wide region shown in a 1280-wide frame, offset by its origin.
+        assert_eq!(
+            frame_rect([300.0, 200.0, 100.0, 40.0], [100.0, 100.0, 2560.0, 1600.0], [1280, 800]),
+            [100, 50, 50, 20]
+        );
+        assert_eq!(
+            frame_rect([0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 100.0, 100.0], [100, 100]),
+            [0, 0, 10, 10]
+        );
     }
 
-    #[test]
-    fn matches_the_named_element_within_a_pixel() {
-        let node = AxNode {
-            role: "button".into(),
-            title: Some("OK".into()),
-            enabled: true,
-            rect: [10, 20, 60, 24],
+    fn fixture() -> (UiaElement, TargetBinding) {
+        let me = TargetBinding {
+            pid: 10,
+            start_time: 99,
+        };
+        let mut field = UiaElement {
+            handle: 1,
+            control_type: control::EDIT,
+            name: "Name".into(),
+            is_enabled: true,
+            process_id: 10,
+            rect: [10, 20, 200, 24],
             ..Default::default()
         };
-        let mut e = AxElement {
-            n: Some(1),
-            role: "button".into(),
-            title: Some("OK".into()),
-            label: None,
-            placeholder: None,
-            id: None,
-            value: None,
-            enabled: None,
-            x: 11,
-            y: 19,
-            w: 60,
-            h: 25,
+        field.patterns.value = true;
+        let mut button = UiaElement {
+            handle: 2,
+            control_type: control::BUTTON,
+            name: "Press me".into(),
+            is_enabled: true,
+            process_id: 10,
+            rect: [10, 100, 90, 30],
+            ..Default::default()
         };
-        assert!(same_element(&e, &node));
-        e.x = 12;
-        assert!(!same_element(&e, &node), "moved by two pixels");
-        e.x = 10;
-        e.title = Some("Cancel".into());
-        assert!(!same_element(&e, &node), "renamed");
-        e.title = Some("OK".into());
-        e.role = "link".into();
-        assert!(!same_element(&e, &node), "another role");
+        button.patterns.invoke = true;
+        let mut pw = UiaElement {
+            handle: 3,
+            control_type: control::EDIT,
+            name: "Press me".into(),
+            is_password: true,
+            is_enabled: true,
+            process_id: 10,
+            rect: [10, 100, 90, 30],
+            ..Default::default()
+        };
+        pw.patterns = Patterns {
+            invoke: true,
+            value: true,
+            ..Default::default()
+        };
+        let window = UiaElement {
+            handle: 0,
+            control_type: control::WINDOW,
+            name: "Fixture".into(),
+            is_enabled: true,
+            process_id: 10,
+            rect: [0, 0, 400, 300],
+            children: vec![pw, field, button],
+            ..Default::default()
+        };
+        (window, me)
     }
 
     #[test]
-    fn values_are_clipped_and_press_focuses_text_fields() {
-        assert_eq!(clip_value(&"é".repeat(300)).chars().count(), MAX_VALUE_CHARS);
-        assert_eq!(clip_value("short"), "short");
-        assert!(reads_value("field") && reads_value("combobox") && !reads_value("button"));
-        assert_eq!(press_ways("field"), &[PressWay::Focus]);
-        assert_eq!(press_ways("checkbox")[0], PressWay::Toggle);
-        assert_eq!(press_ways("tab")[0], PressWay::Select);
-        assert_eq!(press_ways("button")[0], PressWay::Invoke);
+    fn locate_finds_the_table_element_and_never_a_password_field() {
+        let (window, me) = fixture();
+        let start = |pid: u32| (pid == 10).then_some(99);
+        let (table, _) = element_table(&[to_ax(&window, &start)], me, [400, 300]);
+        let button = table.iter().find(|e| e.role == "button").unwrap();
+        // The password field has the same name and rect; it is skipped, the button found.
+        assert_eq!(
+            locate(std::slice::from_ref(&window), button, &start, me)
+                .unwrap()
+                .handle,
+            2
+        );
+        let mut moved = button.clone();
+        moved.y += 5;
+        assert!(locate(std::slice::from_ref(&window), &moved, &start, me).is_none());
+        let reused = TargetBinding { pid: 10, start_time: 1 };
+        assert!(
+            locate(std::slice::from_ref(&window), button, &start, reused).is_none(),
+            "pid reused"
+        );
+    }
+
+    #[test]
+    fn actions_pick_a_pattern_without_the_pointer() {
+        let (window, _) = fixture();
+        let [pw, field, button] = [&window.children[0], &window.children[1], &window.children[2]];
+        assert_eq!(plan_act(button, &AxAction::Press, None).unwrap(), UiaAct::Invoke);
+        assert_eq!(plan_act(button, &AxAction::Focus, None).unwrap().via(), "ax-focus");
+        assert!(plan_act(button, &AxAction::Insert("x".into()), None).is_err());
+        assert_eq!(plan_act(field, &AxAction::Press, None).unwrap(), UiaAct::Focus);
+        let insert = AxAction::Insert("lo".into());
+        let set = plan_act(field, &insert, Some("hel")).unwrap();
+        assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
+        let empty = plan_act(field, &insert, Some("")).unwrap();
+        assert_eq!(empty, UiaAct::SetValue("lo".into()));
+        assert!(plan_act(field, &insert, None).is_err());
+        assert!(plan_act(pw, &AxAction::Insert("secret".into()), None).is_err());
+        assert!(plan_act(pw, &AxAction::Press, None).is_err());
+        let mut check = UiaElement {
+            control_type: control::CHECK_BOX,
+            ..Default::default()
+        };
+        check.patterns.toggle = true;
+        assert_eq!(plan_act(&check, &AxAction::Press, None).unwrap(), UiaAct::Toggle);
+        let text = UiaElement {
+            control_type: control::TEXT,
+            ..Default::default()
+        };
+        assert!(plan_act(&text, &AxAction::Press, None).is_err());
+    }
+
+    #[test]
+    fn default_action_is_the_last_press_fallback_and_never_for_passwords() {
+        // A classic Win32 control with only LegacyIAccessible: pressable without the pointer.
+        let mut legacy = UiaElement {
+            control_type: control::BUTTON,
+            ..Default::default()
+        };
+        legacy.patterns.default_action = true;
+        let act = plan_act(&legacy, &AxAction::Press, None).unwrap();
+        assert_eq!((act.via(), act), ("ax-press", UiaAct::DefaultAction));
+        // A modern pattern always wins; a text field is still focused, not "pressed".
+        legacy.patterns.invoke = true;
+        assert_eq!(plan_act(&legacy, &AxAction::Press, None).unwrap(), UiaAct::Invoke);
+        let mut field = UiaElement {
+            control_type: control::EDIT,
+            ..Default::default()
+        };
+        field.patterns.default_action = true;
+        assert_eq!(plan_act(&field, &AxAction::Press, None).unwrap(), UiaAct::Focus);
+        // Never on a password field, and never for typing.
+        let mut pw = UiaElement {
+            control_type: control::EDIT,
+            is_password: true,
+            ..Default::default()
+        };
+        pw.patterns.default_action = true;
+        assert!(plan_act(&pw, &AxAction::Press, None).is_err());
+        let mut other = UiaElement {
+            control_type: control::BUTTON,
+            ..Default::default()
+        };
+        other.patterns.default_action = true;
+        assert!(plan_act(&other, &AxAction::Insert("x".into()), None).is_err());
+    }
+
+    #[test]
+    fn values_are_read_for_plain_fields_only() {
+        assert!(reads_value(control::EDIT, false, false));
+        assert!(!reads_value(control::EDIT, true, false), "password field");
+        assert!(!reads_value(control::EDIT, false, true), "under a password field");
+        assert!(!reads_value(control::BUTTON, false, false));
+        assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
+        assert_eq!(clip_value(&"x".repeat(500)).len(), MAX_VALUE_CHARS);
+        assert!(
+            !property::CACHED.contains(&30045),
+            "the value is never in the cache request"
+        );
     }
 }

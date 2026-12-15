@@ -25,6 +25,12 @@ pub mod ev {
     pub const LIVE_STOP: &str = "live.stop";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
+    /// macOS app companion events; this skeleton does not send them yet.
+    pub const MEMORY_SET: &str = "memory.set";
+    pub const ANSWER_INSERT: &str = "answer.insert";
+    /// TODO(draw): drawing feedback (docs/draw.md); sent only by clients with
+    /// the `draw` capability, which this client does not have yet.
+    pub const DRAW_EVENT: &str = "draw.event";
     // brain -> client
     pub const SESSION_CREATED: &str = "session.created";
     pub const LABEL_UPDATED: &str = "computer.label.updated";
@@ -43,15 +49,42 @@ pub mod ev {
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 15] = [
-    ev::SESSION_CREATE, ev::INPUT_TEXT_APPEND, ev::INPUT_AUDIO_END, ev::COMMAND_RESULTS, ev::INPUT_NACK,
-    ev::TASK_ACTIVATE, ev::TASK_DISMISS, ev::TASK_FINISH, ev::CONFIRM_REPLY, ev::CLIENT_STATE, ev::FRAME_META,
-    ev::LIVE_START, ev::LIVE_STOP, ev::AX_RESULT, ev::AX_ELEMENTS,
+pub const CLIENT_TO_BRAIN: [&str; 18] = [
+    ev::SESSION_CREATE,
+    ev::INPUT_TEXT_APPEND,
+    ev::INPUT_AUDIO_END,
+    ev::COMMAND_RESULTS,
+    ev::INPUT_NACK,
+    ev::TASK_ACTIVATE,
+    ev::TASK_DISMISS,
+    ev::TASK_FINISH,
+    ev::CONFIRM_REPLY,
+    ev::CLIENT_STATE,
+    ev::FRAME_META,
+    ev::LIVE_START,
+    ev::LIVE_STOP,
+    ev::AX_RESULT,
+    ev::AX_ELEMENTS,
+    ev::MEMORY_SET,
+    ev::ANSWER_INSERT,
+    ev::DRAW_EVENT,
 ];
 pub const BRAIN_TO_CLIENT: [&str; 15] = [
-    ev::SESSION_CREATED, ev::LABEL_UPDATED, ev::COMMANDS, ev::SAFETY_STARTED, ev::SAFETY_FINISHED,
-    ev::CONFIRM_REQUEST, ev::INK_DRAW, ev::SAY, ev::TASK_UPDATED, ev::CLOCK_REPORT, ev::ERROR, ev::LIVE_STATE,
-    ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::AX_QUERY,
+    ev::SESSION_CREATED,
+    ev::LABEL_UPDATED,
+    ev::COMMANDS,
+    ev::SAFETY_STARTED,
+    ev::SAFETY_FINISHED,
+    ev::CONFIRM_REQUEST,
+    ev::INK_DRAW,
+    ev::SAY,
+    ev::TASK_UPDATED,
+    ev::CLOCK_REPORT,
+    ev::ERROR,
+    ev::LIVE_STATE,
+    ev::LIVE_TRANSCRIPT,
+    ev::LIVE_ACTIVITY,
+    ev::AX_QUERY,
 ];
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
@@ -67,6 +100,9 @@ pub enum Mode {
     Background,
     /// Post real input; needs explicit drive consent.
     Drive,
+    /// Explain, point and draw; never act. The client refuses every
+    /// input-posting command itself, whatever the brain sends.
+    Guide,
 }
 
 impl Mode {
@@ -75,6 +111,7 @@ impl Mode {
             Mode::DryRun => "dry-run",
             Mode::Background => "background",
             Mode::Drive => "drive",
+            Mode::Guide => "guide",
         }
     }
     pub fn parse(s: &str) -> Option<Mode> {
@@ -82,8 +119,29 @@ impl Mode {
             "dry-run" => Some(Mode::DryRun),
             "background" => Some(Mode::Background),
             "drive" => Some(Mode::Drive),
+            "guide" => Some(Mode::Guide),
             _ => None,
         }
+    }
+    /// Modes where nothing is ever posted to an app.
+    pub fn posts_nothing(self) -> bool {
+        matches!(self, Mode::DryRun | Mode::Guide)
+    }
+}
+
+/// `platform` in session.create: which keyboard the planner writes for
+/// (ctrl shortcuts on Windows and Linux, cmd on macOS).
+pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+
+/// The platform a client binary declares, from its name: "freefall-windows/…"
+/// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
+/// the brain assumes macOS.
+pub fn platform_of(client_name: &str) -> Option<&'static str> {
+    let base = client_name.split('/').next().unwrap_or_default();
+    match base {
+        "freefall-windows" => Some("windows"),
+        "freefall-linux" => Some("linux"),
+        _ => None,
     }
 }
 
@@ -123,6 +181,9 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// macos, windows or linux; absent: the brain assumes its own OS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -383,6 +444,18 @@ mod tests {
         assert_eq!(serde_json::to_string(&Mode::DryRun).unwrap(), "\"dry-run\"");
         assert_eq!(Mode::parse("drive"), Some(Mode::Drive));
         assert_eq!(Mode::default(), Mode::DryRun);
+        assert_eq!(serde_json::to_string(&Mode::Guide).unwrap(), "\"guide\"");
+        assert_eq!(Mode::parse("guide"), Some(Mode::Guide));
+        assert!(Mode::Guide.posts_nothing() && Mode::DryRun.posts_nothing() && !Mode::Background.posts_nothing());
+    }
+
+    #[test]
+    fn platform_comes_from_the_client_binary() {
+        assert_eq!(platform_of("freefall-windows/0.1"), Some("windows"));
+        assert_eq!(platform_of("freefall-linux/0.1"), Some("linux"));
+        assert_eq!(platform_of("freefall-test/0.1"), None);
+        assert_eq!(platform_of("freefall-windows-evil/0.1"), None);
+        assert!(PLATFORMS.contains(&"windows"));
     }
 
     #[test]
