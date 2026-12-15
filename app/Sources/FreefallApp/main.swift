@@ -45,7 +45,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSApp.mainMenu = main
     }
 
+    @objc private func suspendListening(_ event: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.state.setHandsFree(false) }
+    }
+
     func applicationDidFinishLaunching(_ n: Notification) {
+        for event in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
+                      NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(suspendListening(_:)),
+                                                              name: event, object: nil)
+        }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(suspendListening(_:)),
+            name: Notification.Name("com.apple.screenIsLocked"), object: nil)
         installMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = StatusIcon.image(running: false)
@@ -64,7 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.overlay.model.followPointer = state.followCursor
         state.overlay.show()
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
-            .combineLatest(state.$label, state.$listening)
+            .combineLatest(state.$label, state.$listening, state.$handsFree)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
@@ -84,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        state.setHandsFree(false)
         state.session?.close()
         state.brain.stop()  // only stops a brain this app started
     }
@@ -99,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if state.status == .connected {
             item.length = NSStatusItem.variableLength
             b.imagePosition = .imageLeading
-            b.title = " " + state.menuBarTitle
+            b.title = (state.handsFree ? " 🎙 " : " ") + state.menuBarTitle
             b.toolTip = "\(state.sendingText). Hold \(Freefall.talkShortcut) to talk."
             b.setAccessibilityLabel("Freefall\(word). \(state.sendingText)")
         } else {

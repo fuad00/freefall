@@ -60,6 +60,7 @@ public enum Speech {
 public final class SystemSpeech: SpeechEngine {
     public let name = "system"
     let synth = AVSpeechSynthesizer()
+    public var isSpeaking: Bool { synth.isSpeaking }
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
 

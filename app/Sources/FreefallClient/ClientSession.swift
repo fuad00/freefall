@@ -64,6 +64,7 @@ public struct SessionEvents {
     public var label: (LabelUpdated) -> Void = { _ in }
     public var task: (TaskUpdated) -> Void = { _ in }
     public var clock: (ClockReport) -> Void = { _ in }
+    public var onStop: () -> Void = {}
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
@@ -755,6 +756,7 @@ public final class ClientSession {
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()
         if scope == .escape {
+            events.onStop()
             voice.flush()
             escapePressed()
         }

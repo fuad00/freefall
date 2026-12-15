@@ -281,6 +281,7 @@ struct SettingsView: View {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
                 if state.provider == "Custom" {
+                    HandsFreeToggle(state: state)
                     LabeledContent("Распознавание") { Text("GigaAM-Dev · на Mac") }
                     Text("Удерживайте ⌃Space и говорите. Отпустите, чтобы отправить текст на сервер. Аудио остаётся на Mac.")
                         .font(T.callout).foregroundStyle(P.ink2)

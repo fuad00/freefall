@@ -144,9 +144,15 @@ public final class MicStreamer {
         guard !running else { return }
         let input = engine.inputNode
         let fmt = input.outputFormat(forBus: 0)
-        converter = PCMConverter(from: fmt)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0, let valid = PCMConverter(from: fmt) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        converter = valid
         input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
-        try engine.start()
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
         running = true
     }
 

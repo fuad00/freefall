@@ -191,7 +191,15 @@ final class AppState: ObservableObject {
         session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
     }
 
-    @Published var status: ConnectionStatus = .off
+    @Published var status: ConnectionStatus = .off {
+        didSet { if status != .connected && handsFree { setHandsFree(false) } }
+    }
+    @Published var handsFree = false
+    @Published var handsFreeNote: String?
+    var detector = PhraseDetector()
+    var localVoiceSession = false
+    var micGeneration = UUID()
+    var echoFrames = 0
     @Published var label: BuddyState = .idle
     @Published var tasks: [TaskRecord] = []
     @Published var draft = ""
@@ -291,7 +299,7 @@ final class AppState: ObservableObject {
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
 
     var menuBarActivity: MenuBarActivity {
-        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live)
+        MenuBarActivity(label: status == .connected ? label : .idle, microphoneOpen: listening || live || handsFree)
     }
 
     /// The streaming indicator line, while connected.
@@ -375,6 +383,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        if handsFree { setHandsFree(false) }
         let attempt = UUID()
         connectionAttempt = attempt
         session?.close()
@@ -419,7 +428,7 @@ final class AppState: ObservableObject {
             switch outcome {
             case .started:
                 self.brainNote = nil
-                self.openSession(at: url)
+                self.openSession(at: url, owned: true)
             case .alreadyRunning:
                 self.brainNote = self.brain.running ? nil : self.externalBrainNote
                 self.openSession(at: url)
@@ -433,6 +442,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        if handsFree { setHandsFree(false) }
         if provider == "Custom" {
             setLive(false)
             if model.isEmpty || BrainLaunch.compatibleURL(compatibleURL) == nil {
@@ -463,7 +473,8 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openSession(at url: URL) {
+    func openSession(at url: URL, owned: Bool = false) {
+        localVoiceSession = owned
         session?.close()
         var cfg = SessionConfig()
         cfg.brainURL = url
@@ -481,6 +492,7 @@ final class AppState: ObservableObject {
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         let s = ClientSession(config: cfg, overlay: overlay)
+        s.events.onStop = { [weak self] in self?.setHandsFree(false) }
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
@@ -580,6 +592,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        if handsFree { setHandsFree(false) }
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
     }
@@ -629,6 +642,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        if handsFree { setHandsFree(false) }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
