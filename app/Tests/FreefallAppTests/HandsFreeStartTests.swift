@@ -1,7 +1,19 @@
+import Foundation
 import Testing
 @testable import FreefallApp
 
 struct HandsFreeStartTests {
+    @Test func permissionPromptCannotBeBypassedByReconnect() {
+        let request = HandsFreeState.authorizing(UUID())
+        #expect(request.pending)
+        #expect(!request.awaitingConnection)
+        #expect(request.reconnecting(eligible: true) == request)
+        #expect(request.reconnecting(eligible: false) == .off)
+        #expect(request != .authorizing(UUID()))
+        #expect(HandsFreeState.requested.awaitingConnection)
+        #expect(HandsFreeState.suspended.awaitingConnection)
+    }
+
     @Test func requiresCurrentLocalSession() {
         func action(_ status: ConnectionStatus, session: Bool = true, stopped: Bool = false,
                     owned: Bool = true, matches: Bool = true) -> HandsFreeStart {

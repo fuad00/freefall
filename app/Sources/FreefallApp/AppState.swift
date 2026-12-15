@@ -206,7 +206,7 @@ final class AppState: ObservableObject {
     @Published var status: ConnectionStatus = .off {
         didSet {
             if status != .connected && handsFree { pauseForReconnect() }
-            if handsFreePending, case .unreachable(let why) = status {
+            if handsFreeState.awaitingConnection, case .unreachable(let why) = status {
                 handsFreeState = handsFreeState.afterFailure
                 handsFreeNote = why
             }
@@ -515,12 +515,17 @@ final class AppState: ObservableObject {
         // Read only when the cloud voice is picked; it stays in this process.
         cfg.speechKey = { KeychainStore.read(account: "OPENAI_API_KEY") }
         let s = ClientSession(config: cfg, overlay: overlay)
-        s.events.onStop = { [weak self] in self?.setHandsFree(false) }
+        s.events.onStop = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.setHandsFree(false)
+        }
         s.events.connected = { [weak self, weak s] c in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            // A previous session's Paused/Working label would discard every new mic frame.
+            self.label = .idle
             self.brainSession = c.session
-            if self.handsFreePending {
+            if self.handsFreeState.awaitingConnection {
                 self.handsFreeState = .off
                 self.beginHandsFree()
             }
@@ -537,7 +542,7 @@ final class AppState: ObservableObject {
             self.pendingText.removeAll()
             if retry {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak s] in
-                    guard let self, let s, self.session === s, self.handsFreePending,
+                    guard let self, let s, self.session === s, self.handsFreeState.awaitingConnection,
                           case .unreachable = self.status else { return }
                     self.connect()
                 }
@@ -552,7 +557,10 @@ final class AppState: ObservableObject {
                 if let error = l.error { self.overlay.model.showError(error) }
             }
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self, weak s] l in
+            guard let self, let s, self.session === s else { return }
+            self.label = BuddyState(label: l.label)
+        }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
         s.events.clock = { [weak self] c in self?.clock(c) }

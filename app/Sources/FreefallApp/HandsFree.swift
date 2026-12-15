@@ -6,24 +6,33 @@ import SwiftUI
 struct HandsFreeToggle: View {
     @ObservedObject var state: AppState
 
+    private var title: String {
+        if state.handsFreePending { return "Включение микрофона…" }
+        if state.handsFree && state.handsFreeNote == nil { return "Слушаю без клавиш" }
+        return "Слушать без клавиш"
+    }
+
     var body: some View {
         Toggle(isOn: Binding(get: { state.handsFree || state.handsFreePending }, set: state.setHandsFree)) {
             VStack(alignment: .leading, spacing: 3) {
-                Label(state.handsFreePending ? "Микрофон на паузе" : "Слушать без клавиш", systemImage: state.handsFree ? "mic.fill" : "mic")
+                Label(title, systemImage: state.handsFree ? "mic.fill" : "mic")
                     .font(T.label)
                 Text(state.handsFreeNote ?? "После паузы любая фраза рядом станет командой. Текст получит ваш сервер.")
                     .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .accessibilityLabel(Text(title))
+        .accessibilityHint(state.handsFreeNote ?? "После паузы любая фраза станет командой.")
         .toggleStyle(.switch).controlSize(.small)
     }
 }
 
 /// In memory only. A failed first activation must not arm a later connection.
 enum HandsFreeState: Equatable {
-    case off, requested, active, suspended
+    case off, authorizing(UUID), requested, active, suspended
 
-    var pending: Bool { self == .requested || self == .suspended }
+    var awaitingConnection: Bool { self == .requested || self == .suspended }
+    var pending: Bool { self != .off && self != .active }
 
     func reconnecting(eligible: Bool) -> Self {
         guard eligible else { return .off }
@@ -60,7 +69,7 @@ extension AppState {
     func pauseForReconnect() {
         let eligible = provider == "Custom" && autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil
         transitionVoice(to: handsFreeState.reconnecting(eligible: eligible))
-        if handsFreePending { handsFreeNote = "После подключения микрофон включится автоматически." }
+        if handsFreeState.awaitingConnection { handsFreeNote = "После подключения микрофон включится автоматически." }
     }
 
     func setHandsFree(_ on: Bool) {
@@ -93,6 +102,8 @@ extension AppState {
         }
     }
 
+    private static let micDenied = "Включите Freefall в настройках macOS → Конфиденциальность и безопасность → Микрофон. Затем включите режим снова."
+
     /// One attempt only. An external brain must never receive continuous microphone audio.
     func beginHandsFree() {
         handsFreeNote = nil
@@ -102,8 +113,31 @@ extension AppState {
             handsFreeNote = "Нужен Brain, запущенный самим Freefall. Проверьте адрес и порт в Models."
             return
         }
-        guard MicStreamer.permission == .authorized else {
-            handsFreeNote = "Разрешите доступ к микрофону в настройках macOS."
+        switch MicStreamer.permission {
+        case .authorized:
+            break
+        case .notDetermined:
+            let request = UUID()
+            handsFreeState = .authorizing(request)
+            handsFreeNote = "Подтвердите доступ к микрофону в окне macOS."
+            Task { @MainActor [weak self] in
+                let granted = await AVCaptureDevice.requestAccess(for: .audio)
+                // Stop, lock or a newer request must invalidate this callback.
+                guard let self, self.handsFreeState == .authorizing(request) else { return }
+                self.transitionVoice(to: .off)
+                if granted {
+                    self.setHandsFree(true) // Recheck session ownership after the prompt.
+                } else {
+                    self.handsFreeNote = Self.micDenied
+                }
+            }
+            return
+        case .denied:
+            handsFreeNote = Self.micDenied
+            PermissionsModel.open("Privacy_Microphone")
+            return
+        default:
+            handsFreeNote = "Доступ к микрофону ограничен системой."
             return
         }
         let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Freefall/GigaAM-Dev")
@@ -124,6 +158,7 @@ extension AppState {
         do {
             try mic.start()
             handsFreeState = .active
+            handsFreeNote = "Ожидаю аудио с микрофона…"
         } catch {
             handsFreeNote = "Не удалось открыть микрофон."
         }
@@ -141,6 +176,7 @@ extension AppState {
             return
         }
         if echoFrames > 0 { echoFrames -= 1; return }
+        if handsFreeNote != nil { handsFreeNote = nil }
         guard let pcm = detector.push(chunk) else { return }
         audioSeq &+= 1
         session.sendAudio(pcm, seq: audioSeq)
