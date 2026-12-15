@@ -1,16 +1,17 @@
 """Accessibility element tables from the client (`ax.elements`, PROTOCOL.md).
 
-The client reads the target app's accessibility tree into a numbered table
+The client reads the target app's accessibility tree (on the whole screen
+without a target app: the app in front and the Dock's icons) into a numbered table
 (id, role, name, value, enabled, rect in the frame's pixels) and pushes it
 when it changes. The planner gets it next to the screenshot and may act on an
 element by id (`press #12`, `type #7 "Jev"`, `focus #3`) instead of guessing
 pixels. The client re-reads the element before acting and refuses with
 `stale_target` when its role, name or frame changed since the table.
 
-Privacy: tables are accepted only from a client that limits capture and input
-to one target app; the client reads only that app's process. Elements whose
-centre is outside the frame are dropped here as well, so nothing the
-screenshot does not show reaches a model through the table.
+Privacy: with a target app the client reads only that app's process. On the
+whole screen it lists only elements of the app in front that no other window
+covers, and the names of the Dock's icons. Elements whose centre is outside the frame are dropped here as well,
+so nothing the screenshot does not show reaches a model through the table.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ ACTIONABLE = {
     "AXSlider",
     "AXIncrementor",
     "AXColorWell",
+    "AXDockItem",
 }
 
 
@@ -88,6 +90,31 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
+    def container_name(self, el: dict) -> str:
+        """Smallest labelled rectangle enclosing a control, as a visual hint only."""
+        if el.get("ancestor"):
+            return el["ancestor"]
+        x, y, w, h = (el[key] for key in ("x", "y", "w", "h"))
+        candidates = [
+            (parent["w"] * parent["h"], element_name(parent))
+            for parent in self.elements.values()
+            if parent["w"] * parent["h"] > w * h
+            and parent["w"] * parent["h"] < self.width * self.height // 3
+            and parent["x"] <= x and parent["y"] <= y
+            and parent["x"] + parent["w"] >= x + w
+            and parent["y"] + parent["h"] >= y + h
+            and element_name(parent) and element_name(parent) != element_name(el)
+        ]
+        return min(candidates)[1] if candidates else ""
+
+    def distinct_container(self, el: dict) -> bool:
+        owner = self.container_name(el)
+        if not owner:
+            return False
+        return sum(1 for other in self.elements.values()
+                   if other["role"] == el["role"] and element_name(other) == element_name(el)
+                   and self.container_name(other) == owner) == 1
+
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
@@ -103,6 +130,8 @@ class ElementTable:
             line = f"#{n} {element_role(el)}"
             if name:
                 line += " " + quote(name[:PROMPT_VALUE_CHARS])
+            if el["role"] == "AXButton" and (container := self.container_name(el)):
+                line += " inside " + quote(container[:PROMPT_VALUE_CHARS])
             value = el.get("value")
             if value and value != name:
                 line += " = " + quote(value[:PROMPT_VALUE_CHARS])

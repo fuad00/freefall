@@ -6,18 +6,22 @@ The signed app records the checkout path. Keep that directory and its virtual en
 in place for the lifetime of the installation.
 
 Custom uses the configured model endpoint for planning and GigaAM-Dev for Russian
-speech. Numbered labels require a target app and its accessibility table.
+speech. In whole-screen Drive the app provides the active window's visible Accessibility
+controls and Dock items to the configured endpoint. Window changes invalidate
+previous element actions. The planner sees text IDs alongside unmarked images
+so small controls remain visible. Duplicate controls can require an additional
+visual check by the configured model. Private capture stays bound to its app.
 
 ## Optional local click grounding
 
-The app checks for three paths under `~/Library/Application Support/Freefall/Deixis/`
+The app looks for a complete model and projector pair plus the runtime under `~/Library/Application Support/Freefall/Deixis/`
 when starting its managed brain.
 
-- `Deixis-0.8B-Q8_0.gguf`
-- `mmproj-Deixis-0.8B-F16.gguf`
+- `Deixis-4B-Q8_0.gguf` and `mmproj-Deixis-4B-F16.gguf` (preferred)
+- `Deixis-0.8B-Q8_0.gguf` and `mmproj-Deixis-0.8B-F16.gguf`
 - `runtime/llama-mtmd-cli` with its adjacent runtime libraries
 
-Tested with [Deixis weights](https://huggingface.co/eschatialabs/Deixis-0.8B-GGUF/tree/cc56253edcfc1fadc0c24ee3b78575d95b44caf2)
+Tested with [4B](https://huggingface.co/eschatialabs/Deixis-4B-GGUF/tree/f762719e47b40ef8592253e39c41ca83be43b8e7), [0.8B](https://huggingface.co/eschatialabs/Deixis-0.8B-GGUF/tree/cc56253edcfc1fadc0c24ee3b78575d95b44caf2)
 and the [llama.cpp b12977 macOS arm64 release](https://github.com/ggml-org/llama.cpp/releases/tag/b12977).
 The runtime is private to Freefall. No llama-server is required.
 When the planner requests a point, the CLI reads a temporary screenshot and a target
@@ -53,3 +57,11 @@ On Macs with Homebrew Tesseract and English data, consecutive clicks in
 a row or column also check for disappearing words from the request using
 local OCR. This optional veto can miss labels or block a legitimate click.
 Without OCR the model review and repeated-coordinate checks still run.
+
+For repeated controls with distinguishable enclosing labels, Custom Drive can
+ask the configured endpoint once to identify a batch removal by its original
+positions. The response is data only. The planner still proposes each action
+and the usual review and gate run on each step. After the layout changes,
+the selected owners must still match, even when their element numbers change.
+Changed or repeated labels can cause an early stop. This does not identify
+hidden items or establish the contents of pages behind a visible title.

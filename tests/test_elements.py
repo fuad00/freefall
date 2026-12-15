@@ -220,7 +220,7 @@ def test_risk_question_marks_element_text_as_untrusted():
 # ----------------------------------------------------------------- server
 @asynccontextmanager
 async def client(
-    mode="background", target="FixtureApp", decider="local", script=None, monkeypatch=None, modes=None, platform=None
+    mode="background", target="FixtureApp", decider="local", script=None, monkeypatch=None, modes=None, platform=None, capture=None
 ):
     """`platform`: the client's OS in session.create; None leaves it out (the brain's own OS)."""
     hub = Hub(Config(provider="fake", decider=decider, stt="fake:search"))
@@ -231,6 +231,8 @@ async def client(
                 create["target_app"] = target
             if platform:
                 create["platform"] = platform
+            if capture:
+                create["capture"] = capture
             await send(ws, "session.create", **create)
             await until(ws, "session.created")
             await ws.send(frame())
@@ -289,9 +291,36 @@ def test_denied_element_text_never_reaches_the_client():
     asyncio.run(run())
 
 
-def test_tables_only_from_a_target_app_client():
+def test_whole_screen_client_without_a_target_acts_by_id():
     async def run():
-        async with client(target=None) as (ws, s):
+        async with client(target=None, capture="screen") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH))
+            await asyncio.sleep(0.05)
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "press #2" and c["element"] == dict(table="t1", n=2)
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            assert "ok" in (await work)[-1]
+
+    asyncio.run(run())
+
+
+def test_an_empty_table_replaces_the_previous_apps():
+    """Freefall itself (or nothing) in front: the old numbers are gone."""
+    async def run():
+        async with client(target=None, capture="screen") as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD))
+            await send(ws, "ax.elements", **{**payload(), "table": "t2"})
+            await asyncio.sleep(0.05)
+            with pytest.raises(ValueError):
+                await s.call("act", lines=["press #1"])
+
+    asyncio.run(run())
+
+
+def test_no_tables_in_private_mode_without_an_app():
+    async def run():
+        async with client(target=None, capture="app") as (ws, s):
             await send(ws, "ax.elements", **payload(FIELD))
             err = await until(ws, "error")
             assert s.elements.latest is None and err

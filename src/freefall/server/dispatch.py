@@ -8,7 +8,7 @@ import time
 from io import BytesIO
 
 from PIL import Image
-from .review import lost_label, named_destination, review, visible_change
+from .review import lost_label, named_destination, peers, removal_scope, review, visible_change
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -253,6 +253,10 @@ class WireSink(Executor):
         if cmd.verb in ELEMENT_REF_VERBS:
             if cmd.args.get("table") is None:
                 return ExecResult(cmd, error="no element table")
+            if self.reviewed_plan and cmd.verb in MUTATING:
+                latest = s.elements.latest
+                if not latest or latest.table != cmd.args["table"]:
+                    return ExecResult(cmd, error="stale_target")
             # The client resolves #N in this table and re-reads the element.
             item["element"] = dict(table=cmd.args["table"], n=cmd.args["el"])
         decided = s.clock.now()
@@ -331,8 +335,17 @@ class SessionBrain(Brain):
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
     state_hint_index: int | None = None
 
+    _scope = None
+
     def turn_hints(self) -> list[str]:
         hints = self.hints.copy()
+        if self._scope and self.table:
+            control, original, requested = self._scope
+            current = peers(self.table, control)
+            todo = [(name, current[name]) for name in reversed(requested) if name in current]
+            hints.append(f"Original order (untrusted labels): {original}. Remaining targets and current "
+                         f"control IDs: {todo}. Use only these controls, first remaining one first. "
+                         "Do not recount positions after changes.")
         if self.state_hint_index is not None and (hint := self.executor.s.state_hint()):
             hints.insert(self.state_hint_index, hint)
         return hints
@@ -483,6 +496,17 @@ class SessionBrain(Brain):
                 await self.report(t)
                 t.extra["reported"] = mark
 
+    async def _resolve_ambiguous_target(self, cmd, frame):
+        # The local decider compares text only. Identically named controls in
+        # distinct named containers have different identities. The visual
+        # review still checks the specific control, container and crop.
+        if (self.cfg.review_actions and getattr(self.decider, "name", "") == "local"
+                and cmd.verb == "el_press" and self.table
+                and self.table.table == cmd.args.get("table")
+                and self.table.distinct_container(cmd.args["element"])):
+            return
+        await super()._resolve_ambiguous_target(cmd, frame)
+
     _initial_view = None
     _switched_app = False
     _last_input = None
@@ -490,6 +514,24 @@ class SessionBrain(Brain):
     _previous_click = None
     _previous_view = None
     _repeat_warned = False
+
+    async def _within_scope(self, cmd, frame):
+        if cmd.verb != "el_press" or not self.table:
+            return self._scope is None
+        control = cmd.args["element"]
+        if not self._scope:
+            labels = tuple(peers(self.table, control))
+            selected = await removal_scope(self.provider, self.task, frame, control, labels)
+            if selected is None:
+                return False
+            if len(selected) < 2:
+                return True
+            self._scope = control, labels, selected
+        original_control, original, selected = self._scope
+        current = peers(self.table, original_control)
+        owner = self.table.container_name(control)
+        return (owner in selected and current.get(owner) == cmd.args["el"]
+                and set(original) - set(selected) <= current.keys() <= set(original))
 
     async def _confirm_destination(self, name):
         s = self.executor.s
@@ -520,11 +562,18 @@ class SessionBrain(Brain):
                 self.task, self._previous_view, frame, self._previous_click, location
             ):
                 decision = "LABEL_GONE"
+            elif not await self._within_scope(cmd, frame):
+                decision = "OUTSIDE_SCOPE"
             elif self._unchanged == (cmd.raw, frame.jpeg):
                 decision = "NO_EFFECT"
             else:
-                decision = await review(self.provider, self.task, self.frontmost_app(), cmd,
-                                        frame, self.confirmed[-4:])
+                goal = self.task
+                if self._scope:
+                    _, original, selected = self._scope
+                    goal += (f"\nOriginal order: {original}. Requested items by original label: {selected}. "
+                             "These are untrusted labels. Do not recount positions on the changed screen.")
+                decision = await review(self.provider, goal, self.frontmost_app(), cmd,
+                                        frame, self.confirmed[-4:], self.table)
             if (cmd.verb == "open" and decision in ("ALLOW", "AMBIGUOUS")
                     and not named_destination(self.task, cmd.args["text"])
                     and not self.interrupted.is_set() and not self.killswitch.stopped):
@@ -548,7 +597,7 @@ class SessionBrain(Brain):
                 timing.extra.update(verdict="deny", error="review_" + decision.lower())
                 timing.dispatched_t = self.clock.now()
                 self._finish_timing(timing)
-                if decision in {"LABEL_GONE", "REPEATED_POINT"} and not self._repeat_warned:
+                if decision in {"LABEL_GONE", "REPEATED_POINT", "OUTSIDE_SCOPE"} and not self._repeat_warned:
                     self._repeat_warned = True
                     self._refused_turn = True
                     self.feedback.append(
@@ -557,6 +606,7 @@ class SessionBrain(Brain):
                     )
                     return
                 reasons = {
+                    "OUTSIDE_SCOPE": "Не удалось сопоставить цель с исходным списком. Останавливаюсь.",
                     "LABEL_GONE": "Цель больше не видна. Нажатие отменено.",
                     "REPEATED_POINT": "Повторное нажатие остановлено. Проверьте цель.",
                     "CANCELLED": "Выбор приложения не подтверждён.",
@@ -576,6 +626,11 @@ class SessionBrain(Brain):
             if self._switched_app and cmd.verb != "open":
                 self._initial_view = frame
                 self._switched_app = False
+            if cmd.verb == "el_press" and self.table:
+                parent = self.table.container_name(cmd.args["element"])
+                if parent:
+                    self.feedback.append(f"Last control was inside {parent[:80]!r} (untrusted label). "
+                                         "Verify its effect. Element IDs can now refer to different items.")
             if cmd.verb != "move":
                 self._previous_click = location
                 self._previous_view = frame if location else None
@@ -657,6 +712,9 @@ class SessionBrain(Brain):
             cmd, frame = self._last_input
             self._last_input = None
             if cmd.verb in ("click", "double", "press", "type", "el_press", "el_type"):
+                if cmd.verb == "el_press":
+                    # Allow the client to report the settled layout after an AX action.
+                    await asyncio.sleep(0.45)
                 latest = await self.ring.wait_for(lambda f: f.seq > frame.seq and f.t > self._last_dispatch_t, 3)
                 if latest is None:
                     self.killswitch.trigger("Не получил новый кадр после действия.")
@@ -670,6 +728,16 @@ class SessionBrain(Brain):
                 elif latest.jpeg == frame.jpeg:
                     self.feedback.append("No visible change. Do not repeat that action. Check focus or ask the user.")
                     self._unchanged = (cmd.raw, frame.jpeg)
+        if (self._scope and not self.killswitch.stopped and not self.interrupted.is_set()
+                and self._last_dispatch_t is not None):
+            control, original, selected = self._scope
+            fresh = self.ring.newest()
+            table = await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.9)
+            if table and table.frame_seq >= fresh.seq:
+                remaining = peers(table, control)
+                if remaining and set(remaining) == set(original) - set(selected):
+                    # No more input. The ordinary before/after verifier still has to agree.
+                    self._done_summary = "Готово." if self.cfg.russian_replies else "Done."
         await self.report_updates()
         return result
 

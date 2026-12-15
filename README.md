@@ -427,7 +427,7 @@ circle X Y R        arrow X1 Y1 X2 Y2   highlight X Y W H    clear   (ink on the
 | open Safari, open the Downloads folder | `open "..."`: Background opens without taking focus, Drive brings it forward, Dry-run only checks the name |
 | again, a little more | repeats the last scroll (or half of it) within 15 seconds |
 
-Coordinates are screenshot pixels; the executor maps them to screen points. When the app limits itself to one target app, each turn also lists that app's accessibility elements as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
+Coordinates are screenshot pixels; the executor maps them to screen points. Each turn also lists the accessibility elements of the app in front and the Dock's icons (in Private mode, of the app you picked) as `#N`, and the model can act on an element by its number instead of guessing pixels. The app checks the element again right before acting and refuses if it changed.
 
 For models that use a 0–1000 grid, Guide scales each point of a pen or marker stroke to the screenshot. It clips the bounds of boxes, highlights, ellipses and eraser marks to the frame. If both ends of a line or arrow land on one pixel, Guide rejects it.
 
@@ -439,7 +439,7 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 |---|---|---|
 | Screen frames | Every window on the display you use | That app's windows only, the rest black |
 | Voice | While you hold the talk shortcut (⌃Space by default), or always while Live is on | Same |
-| Accessibility text | The app being acted on; never password fields | That app only; never password fields |
+| Accessibility text | The app in front, only what is visible, and the names of the Dock's icons; never password fields | That app only; never password fields |
 
 | Who gets it | What | How often |
 |---|---|---|

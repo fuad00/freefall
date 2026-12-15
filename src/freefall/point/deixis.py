@@ -21,10 +21,14 @@ def _norm_to_px(v: float, size: int) -> int:
     return max(0, min(size - 1, int(round(max(0.0, min(999.0, float(v))) / 1000.0 * size))))
 
 
-def local_files():
-    root = Path.home() / "Library/Application Support/Freefall/Deixis"
-    return (root / "runtime/llama-mtmd-cli", root / "Deixis-0.8B-Q8_0.gguf",
-            root / "mmproj-Deixis-0.8B-F16.gguf")
+def local_files(root=None):
+    root = root or Path.home() / "Library/Application Support/Freefall/Deixis"
+    for size in ("4B", "0.8B"):
+        model = root / f"Deixis-{size}-Q8_0.gguf"
+        projector = root / f"mmproj-Deixis-{size}-F16.gguf"
+        if model.is_file() and projector.is_file():
+            return root / "runtime/llama-mtmd-cli", model, projector
+    raise PointerError("No complete local Deixis model and projector pair")
 
 
 async def local_click(instruction, jpeg, timeout):
@@ -54,12 +58,23 @@ async def local_click(instruction, jpeg, timeout):
                 await proc.wait()
         if proc.returncode:
             raise PointerError(f"local Deixis exited with {proc.returncode}")
-        obj = json.loads(out.strip())
-        if not isinstance(obj, dict) or not (obj == {"not_found": True} or (
-            set(obj) == {"x", "y"} and all(type(v) is int and 0 <= v <= 1000 for v in obj.values())
-        )):
-            raise PointerError("invalid local Deixis coordinates")
-        return json.dumps(obj)
+        return _local_reply(out)
+
+
+def _local_reply(out: bytes) -> str:
+    # Some llama.cpp chat templates prepend an empty reasoning block.
+    # Strip that exact prefix only. Reject prose and multiple responses.
+    payload = re.sub(rb"^\s*<think>\s*</think>\s*", b"", out, count=1)
+    try:
+        obj = json.loads(payload)
+    except ValueError as exc:
+        raise PointerError("invalid local Deixis response") from exc
+    if not isinstance(obj, dict) or not (
+        (set(obj) == {"not_found"} and obj["not_found"] is True)
+        or (set(obj) == {"x", "y"} and all(type(v) is int and 0 <= v <= 1000 for v in obj.values()))
+    ):
+        raise PointerError("invalid local Deixis coordinates")
+    return json.dumps(obj)
 
 
 class DeixisPointer:

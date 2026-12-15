@@ -1418,7 +1418,12 @@ class Brain:
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
-        self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        self.table = None
+        if self.elements:
+            options = {"timeout": 0.9} if self.cfg.review_actions else {}
+            self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height, **options)
+            if self.cfg.review_actions and self.table and self.table.frame_seq < frame.seq:
+                self.table = None
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1512,6 +1517,10 @@ class Brain:
                 "\nChoose one next step only. If there is no explicit request to act, respond with say only. "
                 "Do not assume an application when the task is ambiguous and the target is not visible. "
                 "Ask which application to use. Acknowledge uncertainty about prior activity if no history is available. "
+                "Activating or selecting an item is not the same as performing an operation on it. Prefer its own action button. "
+                "If that button is missing from the list, use point on the visible control or a verified shortcut after selection. "
+                "When removing several items, remember their original labels, work from the last item backwards "
+                "and read the new IDs after each change. Never reuse old positions or IDs after layout changes. "
                 "An accepted click is not evidence of success. After acting, use done only for a visible result, "
                 "or ask a question with say when blocked. Never announce success before verification."
             )

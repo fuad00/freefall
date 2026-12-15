@@ -66,20 +66,24 @@ public enum ElementOrdering {
 
     /// Visible and actionable first (enabled controls, then disabled ones,
     /// then text and images), each group in reading order; capped at `limit`
-    /// and numbered from 1. Returns the entries and whether any were cut.
-    public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
+    /// and numbered from 1. `last` (the Dock's icons) goes after them and is
+    /// not cut for them. Returns the entries and whether any were cut.
+    public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit, last: [ElementEntry<Ref>] = [])
+        -> ([ElementEntry<Ref>], Bool)
+    {
+        let tail = last.prefix(max(0, limit))
         func group(_ e: ElementEntry<Ref>) -> Int { e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2 }
         let sorted = items.enumerated().sorted { a, b in
             let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
             let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
             return ka < kb
         }.map(\.element)
-        var out = Array(sorted.prefix(max(0, limit)))
+        var out = Array(sorted.prefix(max(0, limit) - tail.count)) + tail
         for i in out.indices {
             out[i].info.n = i + 1
             out[i].info.enabled = out[i].snapshot.enabled ? nil : false
         }
-        return (out, items.count > out.count)
+        return (out, items.count + last.count > out.count)
     }
 
     /// Same elements, same names, same rects: the brain's table still holds.

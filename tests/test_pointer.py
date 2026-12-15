@@ -727,3 +727,32 @@ def test_local_grounding_instruction(name, enabled):
     asyncio.run(brain.run("test"))
     prompt = provider.calls[0]["messages"][0].content
     assert ("Local Deixis is active" in prompt) is enabled
+
+
+def test_local_model_prefers_complete_pair(tmp_path):
+    from freefall.point.deixis import local_files, PointerError
+    import pytest
+
+    with pytest.raises(PointerError):
+        local_files(tmp_path)
+    for size in ("0.8B", "4B"):
+        model = tmp_path / f"Deixis-{size}-Q8_0.gguf"
+        projector = tmp_path / f"mmproj-Deixis-{size}-F16.gguf"
+        model.touch()
+        if size == "4B":
+            assert local_files(tmp_path)[1].name == "Deixis-0.8B-Q8_0.gguf"
+        projector.touch()
+        assert local_files(tmp_path)[1:] == (model, projector)
+
+
+def test_local_reply_accepts_only_empty_thinking_and_one_object():
+    import pytest
+    from freefall.point.deixis import PointerError, _local_reply
+
+    point = b'{"x": 487, "y": 53}'
+    assert _local_reply(b"\n<think>\n\n</think>\n\n" + point) == point.decode()
+    assert _local_reply(b'{"not_found": true}') == '{"not_found": true}'
+    for invalid in (point + point, b'<think>click</think>' + point,
+                    b'{"x": 1001, "y": 42}', b'{"not_found": 1}', b'click 50 40'):
+        with pytest.raises(PointerError):
+            _local_reply(invalid)

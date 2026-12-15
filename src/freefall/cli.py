@@ -1466,9 +1466,13 @@ def cmd_serve(args):
         from .point import PointerError, pointer_url
 
         try:
+            location = "(used only by clients with a target app)"
+            if cfg.pointer == "deixis:local":
+                from .point.deixis import local_files
+                location = f"(on device, {local_files()[1].name})"
             print(
                 f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                + ("(on device)" if cfg.pointer == "deixis:local" else "(used only by clients with a target app)"),
+                + location,
                 flush=True,
             )
         except PointerError as exc:

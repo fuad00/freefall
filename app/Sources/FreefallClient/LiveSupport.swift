@@ -43,7 +43,7 @@ public enum AXSearch {
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle, plus the pixel rectangles of
     /// secure text fields (which are never listed) so frame tags can avoid them.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int)
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, visible: ((Double, Double) -> Bool)? = nil, deadline: Date? = nil)
         -> (String?, [(AXNode, AXElementInfo)], [CGRect])
     {
         guard let a, let m = mapping else { return (nil, [], []) }
@@ -52,9 +52,11 @@ public enum AXSearch {
         var secureRects: [CGRect] = []
         // Each node with the nearest named ancestor and the dialog text it
         // inherits (ElementContext), for the brain's safety gate.
-        var stack = root.allWindows.map { ($0, "", "") }
+        let windows = visible == nil ? root.allWindows : (root.activeWindow.map { [$0] } ?? [])
+        var stack = windows.map { ($0, "", "") }
         var seen = 0
         while let (n, ancestor, dialog) = stack.popLast(), seen < maxNodes, out.count < limit {
+            if let deadline, Date() >= deadline { break }
             seen += 1
             let role = n.role, subrole = n.subrole
             if isSecure(role: role, subrole: n.subrole) {
@@ -62,7 +64,7 @@ public enum AXSearch {
                 continue  // and nothing under it
             }
             let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1, visible?(Double(f.midX), Double(f.midY)) ?? true,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {

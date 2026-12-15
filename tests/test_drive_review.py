@@ -195,3 +195,57 @@ def test_disappearing_label(monkeypatch, target, text, expected):
     monkeypatch.setattr("freefall.server.review._read_band",
                         lambda binary, frame, box: "Sample Other" if frame is before else text)
     assert asyncio.run(lost_label("Убери Sample.", before, after, (50, 50), target)) is expected
+
+
+def test_smallest_enclosing_control_supplies_context():
+    from freefall.elements import ElementTable
+
+    table = ElementTable("test", 1, 800, 600, {
+        1: dict(role="AXRow", title="Outer", x=0, y=0, w=300, h=70),
+        2: dict(role="AXRow", title="Sample", x=10, y=10, w=120, h=40),
+        3: dict(role="AXButton", title="Remove", x=100, y=20, w=15, h=15),
+        4: dict(role="AXButton", title="Remove", x=705, y=20, w=15, h=15),
+    })
+    assert 'inside "Sample"' in table.lines()[2]
+    assert 'inside' not in table.lines()[3]
+    assert table.distinct_container(table.get(3))
+    assert not table.distinct_container(table.get(4))
+    table.elements[5] = dict(table.get(3), x=50)
+    assert not table.distinct_container(table.get(3))
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ("[3,2]", ("B", "C")), ("[]", ()), ("[0,2]", None), ("[2,2]", None),
+    ('[true,2]', None), ('[1,4]', None), ("press #1", None),
+])
+def test_batch_scope_accepts_only_original_positions(reply, expected):
+    from freefall.server.review import removal_scope
+    model = FakeProvider(script=reply)
+    control = dict(role="AXButton", title="Remove")
+    selected = asyncio.run(removal_scope(model, "Remove second and third", screenshot(),
+                                         control, ("A", "B", "C")))
+    assert selected == expected
+
+
+def test_shifted_ids_cannot_authorize_a_different_item():
+    from freefall.elements import ElementTable
+    from freefall.server.dispatch import SessionBrain
+
+    def scene(labels):
+        elements = {}
+        for n, label in enumerate(labels, 1):
+            elements[n] = dict(role="AXButton", title="Remove", x=70, y=n*40, w=15, h=15)
+            elements[n+10] = dict(role="AXRow", title=label, x=0, y=n*40, w=100, h=30)
+        return ElementTable("table", 1, 640, 480, elements)
+
+    worker = object.__new__(SessionBrain)
+    worker.table = scene("ACD")
+    worker._scope = scene("ABCD").get(2), tuple("ABCD"), ("B", "C")
+    def allowed(line):
+        command = parse_line(line, width=640, height=480, elements=worker.table)
+        return asyncio.run(worker._within_scope(command, screenshot()))
+    assert allowed("press #2")
+    assert not allowed("press #3")
+    assert not allowed("click 77 125")
+    worker.table = scene("ACC")
+    assert not allowed("press #2")

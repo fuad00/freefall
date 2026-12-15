@@ -122,6 +122,9 @@ import Testing
 
         // Brain enabled marks and a matching table exists: tags are drawn and flagged.
         s.marksEnabled = true
+        s.frontRead = (-1, .distantPast)
+        #expect(s.outgoingFrame(frame).meta.marks == nil)
+        s.frontRead = (Apps.frontmost?.processIdentifier, .distantPast)
         let on = s.outgoingFrame(frame)
         #expect(on.jpeg != jpeg && on.meta.marks == true)
 

@@ -90,7 +90,7 @@
   <p>In the app, the microphone is open only while you hold the talk shortcut (Control+Space by default). The clip goes to a speech-to-text provider, by default OpenAI (<code>gpt-4o-mini-transcribe</code>); Gemini or any OpenAI-compatible transcription server can be set instead. In Live mode (a preview, off by default) the Live model hears you continuously while Live is on.</p>
 
   <h3>Accessibility text</h3>
-  <p>When a target app is set, Freefall reads that app's accessibility tree into a numbered list of on-screen elements (role, name, a short value, position) so the model can press a button by number instead of guessing pixels. Only that app's process is read, password fields are never listed, and elements outside the captured frame are dropped, so nothing the screenshot does not show reaches a model this way. In Live mode, the <code>find</code> tool reads the target app (or, with no target, the frontmost app) to match the thing you described.</p>
+  <p>Freefall reads the accessibility tree of the app in front and the names of the Dock's icons (in Private mode, only of the app you picked) into a numbered list of on-screen elements (role, name, a short value, position) so the model can press a button by number instead of guessing pixels. Only that app's process is read, password fields are never listed, and elements outside the captured frame or covered by another app's window are dropped, so nothing the screenshot does not show reaches a model this way. In Live mode, the <code>find</code> tool reads the target app (or, with no target, the frontmost app) to match the thing you described.</p>
 
   <h2>Per role</h2>
   <p>Freefall uses up to six model roles. Each one is a separate setting, so each can be a different provider or a local model.</p>
@@ -98,7 +98,7 @@
   <table>
     <thead><tr><th>Role</th><th>Default</th><th>Screen frames</th><th>Audio</th><th>Accessibility text</th></tr></thead>
     <tbody>
-      <tr><th>Planner</th><td>OpenRouter, Gemini Flash Lite</td><td>Yes</td><td>No (gets the transcript text)</td><td>Yes, with a target app</td></tr>
+      <tr><th>Planner</th><td>OpenRouter, Gemini Flash Lite</td><td>Yes</td><td>No (gets the transcript text)</td><td>Yes</td></tr>
       <tr><th>Decision model</th><td>OpenAI Decisions</td><td>Yes, the current frame</td><td>No</td><td>In Live mode, candidate element names for <code>find</code></td></tr>
       <tr><th>Speech to text</th><td>OpenAI transcription</td><td>No</td><td>Yes, while you talk</td><td>No</td></tr>
       <tr><th>Live model (preview, off by default)</th><td>Gemini Live</td><td>Yes, about one per second while you talk</td><td>Yes, while Live is on</td><td>The name of the element <code>find</code> matched</td></tr>

@@ -124,6 +124,11 @@ public enum CaptureSource: String, Equatable, Sendable {
         offTarget(planned, stack: stack, pointer: pointer)?.point
     }
 
+    /// Whether the frontmost window under a point (Quartz global points) is the target's.
+    public static func showsTarget(_ x: Double, _ y: Double, stack: [StackedWindow]) -> Bool {
+        stack.first(where: { $0.contains(x, y) })?.isTarget == true
+    }
+
     /// Same, plus the window that would take the event instead: another
     /// app's window on top, or nil for a point no window covers (a gap, the
     /// padding, the desktop).

@@ -115,12 +115,13 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         var arguments = cmd.arguments
         if providerSpec.hasPrefix("openai-compatible:") {
-            arguments.append("--marks")
             let fm = FileManager.default
             let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Freefall/Deixis")
-            if fm.isExecutableFile(atPath: dir.appendingPathComponent("runtime/llama-mtmd-cli").path),
-               fm.fileExists(atPath: dir.appendingPathComponent("Deixis-0.8B-Q8_0.gguf").path),
-               fm.fileExists(atPath: dir.appendingPathComponent("mmproj-Deixis-0.8B-F16.gguf").path) {
+            let hasPair = ["4B", "0.8B"].contains { size in
+                fm.fileExists(atPath: dir.appendingPathComponent("Deixis-\(size)-Q8_0.gguf").path) &&
+                    fm.fileExists(atPath: dir.appendingPathComponent("mmproj-Deixis-\(size)-F16.gguf").path)
+            }
+            if hasPair, fm.isExecutableFile(atPath: dir.appendingPathComponent("runtime/llama-mtmd-cli").path) {
                 arguments += ["--pointer", "deixis:local"]
             }
         }

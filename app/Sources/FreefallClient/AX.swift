@@ -62,6 +62,12 @@ public struct AXNode: CustomStringConvertible {
         return AXNode(v as! AXUIElement)
     }
 
+    /// A process can own several overlapping windows at identical coordinates.
+    /// Process identity alone cannot distinguish their controls.
+    var activeWindow: AXNode? {
+        node(kAXFocusedWindowAttribute) ?? focused?.node(kAXWindowAttribute) ?? node(kAXMainWindowAttribute)
+    }
+
     /// Every window we can reach. `AXWindows` can come back empty (for example
     /// while the app's windows sit on another Space), so also try the main and
     /// focused window, the focused element's window, and window children.
