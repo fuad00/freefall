@@ -445,6 +445,8 @@ While Freefall runs, it streams your screen to the model you pick, like other sc
 
 A local model keeps it all on your Mac. Settings > Privacy switches between the whole screen and Private mode.
 
+If capture cannot start, check Screen Recording for Freefall under System Settings > Privacy & Security. In Private mode, select an app and keep its window visible on the current desktop. Reconnect after correcting the problem. Private mode never falls back to sharing your whole display.
+
 ## Safety
 
 Freefall acts for you and stays out of your way, and you can always stop it:
