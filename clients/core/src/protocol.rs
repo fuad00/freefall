@@ -138,6 +138,9 @@ pub struct FrameMeta {
     pub region: Option<[f64; 4]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<u32>,
+    /// True when the frame carries drawn Set-of-Mark tags (omitted otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -249,6 +252,9 @@ pub struct SessionCreated {
     pub provider: Option<String>,
     #[serde(default)]
     pub decider: Option<String>,
+    /// True when the brain enabled Set-of-Mark numbered frame annotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

@@ -526,6 +526,9 @@ class Brain:
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
         table = self.table
+        # Marks are only explained when the client says this frame carries them
+        # and there is an element table for the model to match them to.
+        marks = bool(table) and frame.meta.get("marks") is True
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -553,12 +556,13 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             background=self.cfg.background,
+            marks=marks,
         )
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
-                               guide=self.cfg.guide)
+                               guide=self.cfg.guide, marks=marks)
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

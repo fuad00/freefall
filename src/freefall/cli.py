@@ -40,6 +40,7 @@ def _config_from_args(args) -> Config:
         "stt": getattr(args, "stt", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "marks": getattr(args, "marks", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     if getattr(args, "exclude_app", None):
@@ -732,6 +733,12 @@ def cmd_replay(args) -> int:
 
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
+    if args.target == "marks":
+        from .bench_marks import evaluate_marks_scenario
+
+        summary = evaluate_marks_scenario()
+        print(summary.format())
+        return 0
     if args.target == "live" and sys.platform == "win32":
         print("bench live requires the macOS app", file=sys.stderr)
         return 2
@@ -805,6 +812,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument("--no-confirm", action="store_true",
                    help="never ask before sending, deleting, paying or entering credentials")
+    r.add_argument("--marks", action="store_true", default=None,
+                   help="draw numbered Set-of-Mark tags on outgoing frames for the model")
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
 
@@ -820,7 +829,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     b = sub.add_parser("bench", help="measure capture and provider latency, or Live mode vs the planner (bench live)")
     common(b)
-    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live"])
+    b.add_argument("target", nargs="?", default="capture", choices=["capture", "live", "marks"])
     b.add_argument("-n", type=int, default=10)
     b.add_argument("--provider", help="also ping this provider")
     b.add_argument("--provider-n", type=int, default=3)
@@ -846,6 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
         serve.add_argument("--" + key)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
     serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument("--marks", action="store_true", default=None,
+                       help="draw numbered Set-of-Mark tags on outgoing frames for the model")
     serve.set_defaults(func=cmd_serve)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")

@@ -119,6 +119,9 @@ class Config:
     ring_size: int = 8
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
+    # Set-of-Mark: the client draws numbered tags (#N) on a copy of each frame
+    # matching the element table, for the model only. Off by default.
+    marks: bool = False
 
     # brain
     max_turns: int = 6

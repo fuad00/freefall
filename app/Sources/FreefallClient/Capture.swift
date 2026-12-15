@@ -21,6 +21,9 @@ public struct CapturedFrame: Sendable {
     public var cropped = false
     /// Target-app capture: how many of the app's windows the frame shows.
     public var windows: Int?
+    /// The decoded frame image, when capture still has it, so Set-of-Mark
+    /// annotation can draw on a copy before the outgoing JPEG is encoded.
+    public var image: CGImage? = nil
 
     public var mapping: Mapping { Mapping(shotW: width, shotH: height, display: display) }
     public var meta: FrameMeta {
@@ -343,25 +346,33 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry) {
         guard !stopped else { return }
-        let jpeg: Data?
+        let jpeg: Data
+        let image: CGImage?
         var windows: Int?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
             guard let id = bound, boundAlive(id) else { return }
-            guard let out = Self.maskedJPEG(CIImage(cvPixelBuffer: pb), windows: Self.windowBounds(pid: id.pid),
-                                            width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
+            guard let out = Self.maskedImage(CIImage(cvPixelBuffer: pb), windows: Self.windowBounds(pid: id.pid),
+                                             width: width, height: height, area: area, context: ci),
+                  let data = Self.jpeg(out.image, quality: options.jpegQuality)
             else { return }
             windows = out.windows
-            jpeg = out.jpeg
+            jpeg = data
+            image = out.image
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
-            jpeg = Self.jpeg(pb, quality: options.jpegQuality, context: ci)
+            let img = CIImage(cvPixelBuffer: pb)
+            guard let cg = ci.createCGImage(img, from: img.extent),
+                  let data = Self.jpeg(cg, quality: options.jpegQuality)
+            else { return }
+            jpeg = data
+            image = cg
         }
-        guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows)
+        guard !stopped else { return }
+        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, image: image)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -388,14 +399,22 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The pure part of emit() for target-app capture: black out everything
     /// outside the app's window rectangles (Quartz points) in a frame showing
-    /// `area`, then encode. Nil when no window is in the frame (send nothing).
+    /// `area`. Nil when no window is in the frame (send nothing).
+    static func maskedImage(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)], width: Int, height: Int,
+                            area: DisplayGeometry, context: CIContext) -> (image: CGImage, windows: Int)? {
+        let rects = CaptureSource.maskRects(windows: windows, mapping: Mapping(shotW: width, shotH: height, display: area))
+        guard !rects.isEmpty else { return nil }
+        let out = masked(img, rects: rects, height: height)
+        guard let cg = context.createCGImage(out, from: out.extent) else { return nil }
+        return (cg, rects.count)
+    }
+
+    /// The pure part of emit() for target-app capture, encoded as JPEG.
     static func maskedJPEG(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)], width: Int, height: Int,
                            area: DisplayGeometry, quality: Double, context: CIContext) -> (jpeg: Data, windows: Int)? {
-        let rects = CaptureSource.maskRects(windows: windows, mapping: Mapping(shotW: width, shotH: height, display: area))
-        guard !rects.isEmpty, let data = jpeg(masked(img, rects: rects, height: height), quality: quality, context: context) else {
-            return nil
-        }
-        return (data, rects.count)
+        guard let out = maskedImage(img, windows: windows, width: width, height: height, area: area, context: context),
+              let data = jpeg(out.image, quality: quality) else { return nil }
+        return (data, out.windows)
     }
 
     /// Black frame with only `rects` (frame pixels, top-left origin) copied in.
@@ -408,13 +427,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return out
     }
 
-    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?) {
+    func send(_ jpeg: Data, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, windows: Int?,
+              image: CGImage? = nil) {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
-                              cropped: area != fullDisplay, windows: windows))
+                              cropped: area != fullDisplay, windows: windows, image: image))
     }
 
     static func jpeg(_ pb: CVPixelBuffer, quality: Double, context: CIContext) -> Data? {

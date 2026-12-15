@@ -85,6 +85,7 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
+        self.marks = bool(getattr(cfg, "marks", False))
         self.last_error = None
         self.capabilities = set()
         self.acted = []  # (t, verb, line) for every acknowledged mutating command
@@ -191,13 +192,23 @@ class Session:
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
             self.confirmations = False
-        await self.emit(
-            "session.created",
-            session=self.id,
-            brain="freefall/0.2",
-            provider=self.cfg.provider,
-            decider=self.cfg.decider,
-        )
+        if self.marks:
+            await self.emit(
+                "session.created",
+                session=self.id,
+                brain="freefall/0.2",
+                provider=self.cfg.provider,
+                decider=self.cfg.decider,
+                marks=True,
+            )
+        else:
+            await self.emit(
+                "session.created",
+                session=self.id,
+                brain="freefall/0.2",
+                provider=self.cfg.provider,
+                decider=self.cfg.decider,
+            )
         await self.emit("computer.label.updated", label=self.status)
 
     def media(self, msg):
@@ -283,7 +294,7 @@ class Session:
             case "media.frame.meta":
                 if type(d["seq"]) is not int or ("display" in d and (
                     type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF
-                )):
+                )) or ("marks" in d and type(d["marks"]) is not bool):
                     raise ValueError("invalid frame metadata")
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
@@ -294,6 +305,8 @@ class Session:
                                 if k in d
                             }
                         )
+                        if self.marks and d.get("marks") is True:
+                            f.meta["marks"] = True
             case "input.audio.end":
                 if (
                     not self.audio
