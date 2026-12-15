@@ -103,13 +103,21 @@ struct MenuBarActivity {
 final class AppState: ObservableObject {
     static let shared = AppState()
 
-    @Published var mode: InputMode {
-        didSet {
-            defaults.set(mode.rawValue, forKey: "mode")
-            // A session negotiates its mode at creation. Do not strand the UI offline.
-            if mode != oldValue && (session != nil || status == .connecting) { connect() }
-        }
+    static let driveProviders = BrainLaunch.providers.filter { !$0.scripted }
+
+    static func driveAllowed(provider: String, consent: Bool) -> Bool {
+        consent && driveProviders.contains { $0.name == provider }
     }
+
+    static func driveConfiguration(provider: String, consent: Bool) -> SessionConfig? {
+        guard driveAllowed(provider: provider, consent: consent) else { return nil }
+        var config = SessionConfig()
+        config.mode = .drive
+        config.driveConsent = consent
+        return config
+    }
+
+    var canDrive: Bool { Self.driveAllowed(provider: provider, consent: driveConsent) }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var catalogRevision = UUID()
     @Published var compatibleURL: String {
@@ -130,7 +138,14 @@ final class AppState: ObservableObject {
         provider = name
         model = name == "Custom" ? (defaults.string(forKey: "customModel") ?? "") : BrainLaunch.provider(named: name).defaultModel
     }
-    @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
+    @Published var driveConsent: Bool {
+        didSet {
+            defaults.set(driveConsent, forKey: "driveConsent")
+            guard oldValue != driveConsent else { return }
+            if !driveConsent { disableDrive() }
+            else if onboarded { connect() }
+        }
+    }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
@@ -165,7 +180,7 @@ final class AppState: ObservableObject {
     var showDisclosure: () -> Void = {}
 
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
-    /// How much pointer motion counts as "you took control" in Drive and Dry-run.
+    /// How much pointer motion counts as "you took control" in Drive.
     @Published var pointerTolerance: PointerTolerance {
         didSet {
             defaults.set(pointerTolerance.rawValue, forKey: "pointerTolerance")
@@ -216,16 +231,10 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    /// The first-run dry run: nil = not run, else what happened.
-    @Published var demo: DemoState = .idle
-
-    enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
-
     let defaults = UserDefaults.standard
     let overlay = OverlayController()
     let brain = BrainProcess()
     var pendingText: [String] = []
-    var forcedMode: InputMode?
     var session: ClientSession?
     let mic = MicStreamer()
     var audioSeq: UInt32 = 0
@@ -235,7 +244,6 @@ final class AppState: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         compatibleURL = d.string(forKey: "compatibleURL") ?? ""
         if d.string(forKey: "provider") == "LiteLLM" {
@@ -245,8 +253,18 @@ final class AppState: ObservableObject {
                 d.set(names.map { $0 == "LiteLLM" ? host : $0 }, forKey: "disclosureRecipients")
             }
         }
-        provider = d.string(forKey: "provider") ?? "OpenAI"
-        model = d.string(forKey: "model") ?? "gpt-6-luna"
+        let saved = d.string(forKey: "provider") ?? "OpenAI"
+        if Self.driveProviders.contains(where: { $0.name == saved }) {
+            provider = saved
+            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+        } else {
+            // A scripted demo must never become a real task after upgrading.
+            provider = "Custom"
+            model = d.string(forKey: "customModel") ?? ""
+            d.set(false, forKey: "driveConsent")
+            d.set("Custom", forKey: "provider")
+            d.set(d.string(forKey: "customModel") ?? "", forKey: "model")
+        }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         countdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -336,7 +354,7 @@ final class AppState: ObservableObject {
         wantsLive = false
         if liveWanted {
             setLive(true)  // connects too when needed
-        } else if wanted || !pendingText.isEmpty || demo == .running {
+        } else if wanted || !pendingText.isEmpty {
             connect()
         }
     }
@@ -350,11 +368,6 @@ final class AppState: ObservableObject {
     var menuBarTitle: String {
         Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
                                 active: menuBarActivity.isActive)
-    }
-
-    /// What the session gets: Demo forces dry run whatever the mode switch says.
-    var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -371,14 +384,6 @@ final class AppState: ObservableObject {
                                              keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
     }
 
-    /// Plain-words check before a real run: does the picked provider have a key?
-    var missingKey: String? {
-        let p = BrainLaunch.provider(named: provider)
-        if p.vendor == "openai-compatible" { return nil } // Keyless servers are supported.
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
-        return "\(p.name) needs a key. Paste it in Settings > Models."
-    }
-
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
@@ -386,8 +391,25 @@ final class AppState: ObservableObject {
 
     private var connectionAttempt = UUID()
 
-    /// Start the local brain if needed (and allowed), then open the session.
+    private func disableDrive() {
+        connectionAttempt = UUID()
+        setHandsFree(false)
+        if live { endLive(notify: true) }
+        session?.close()
+        session = nil
+        if listening {
+            listening = false
+            mic.stop()
+            overlay.model.set(state: .idle)
+        }
+        pendingText.removeAll()
+        localVoiceSession = false
+        status = .off
+        brainNote = driveConsent ? "Choose a model provider in Settings > Models." : "Enable Drive in Settings > Safety."
+    }
+
     func connect(forHandsFree: Bool = false) {
+        guard canDrive else { disableDrive(); return }
         if forHandsFree && handsFreeState == .off { handsFreeState = .requested }
         pauseForReconnect()
         let attempt = UUID()
@@ -406,7 +428,7 @@ final class AppState: ObservableObject {
             let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
             status = .unreachable(why)
             brainNote = why
-            failPending(why)
+            pendingText.removeAll()
             return
         }
         status = .connecting
@@ -422,7 +444,7 @@ final class AppState: ObservableObject {
                 let why = "Enter a custom model and HTTPS base URL in Settings > Models."
                 status = .unreachable(why)
                 brainNote = why
-                failPending(why)
+                pendingText.removeAll()
                 return
             }
             endpoint = valid
@@ -442,13 +464,14 @@ final class AppState: ObservableObject {
             case .failed(let why):
                 self.brainNote = why
                 self.status = .unreachable(why)
-                self.failPending(why)
+                self.pendingText.removeAll()
             }
         }
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        guard canDrive else { disableDrive(); return }
         pauseForReconnect()
         if provider == "Custom" {
             setLive(false)
@@ -472,21 +495,14 @@ final class AppState: ObservableObject {
         }
     }
 
-    func failPending(_ why: String) {
-        pendingText.removeAll()
-        if demo == .running {
-            demo = .failed(why)
-            forcedMode = nil  // the next session uses the mode the user picked
-        }
-    }
-
     func openSession(at url: URL, owned: Bool = false) {
+        guard var cfg = Self.driveConfiguration(provider: provider, consent: driveConsent) else {
+            disableDrive()
+            return
+        }
         localVoiceSession = owned
         session?.close()
-        var cfg = SessionConfig()
         cfg.brainURL = url
-        cfg.mode = effectiveMode
-        cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
@@ -514,11 +530,11 @@ final class AppState: ObservableObject {
             if self.live { s.startLive(provider: LiveProviders.forApp(self.liveProvider)) }  // a reconnect keeps Live on
         }
         s.events.disconnected = { [weak self, weak s] why in
-            // A session we closed on purpose (reconnect, demo) reports late; ignore it.
+            // A session we closed on purpose (reconnect) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
             let retry = self.status == .connected && self.handsFreeState != .off
             self.status = .unreachable(why)
-            self.failPending(why)
+            self.pendingText.removeAll()
             if retry {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak s] in
                     guard let self, let s, self.session === s, self.handsFreePending,
@@ -536,7 +552,6 @@ final class AppState: ObservableObject {
                 if let error = l.error { self.overlay.model.showError(error) }
             }
         }
-        s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.commandDone = { [weak self] c, out in self?.commandDone(c, out) }
@@ -548,6 +563,7 @@ final class AppState: ObservableObject {
     }
 
     func ask(_ text: String) {
+        guard canDrive else { disableDrive(); return }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if let session, status == .connected, disclosureAccepted {
@@ -558,56 +574,6 @@ final class AppState: ObservableObject {
             if status != .connecting { connect() }
         }
         draft = ""
-    }
-
-    // MARK: - First-run dry run
-
-    var demoSaid = ""
-    var demoTaskID: String?
-
-    /// A safe first run: a dry-run session (nothing is posted to any app) with
-    /// the picked model, or the scripted Demo model when no key is set.
-    func runDemo() {
-        if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
-            return
-        }
-        demo = .running
-        demoInstant = false
-        demoSaid = ""
-        demoTaskID = nil
-        forcedMode = .dryRun
-        pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
-        connect()
-    }
-
-    /// The first value moment, before any key: an instant command in a dry
-    /// run. The brain matches "scroll down" before any model call, so it
-    /// works with no model key and makes no network call.
-    var demoInstant = false
-    static let instantDemoText = "scroll down"
-
-    func runInstantDemo() {
-        demo = .running
-        demoInstant = true
-        demoSaid = ""
-        demoTaskID = nil
-        forcedMode = .dryRun
-        pendingText = [Self.instantDemoText]
-        connect()
-    }
-
-    /// Called from task updates; finishes the demo and returns to the chosen mode.
-    func demoProgress(_ t: TaskUpdated) {
-        guard demo == .running else { return }
-        if demoTaskID == nil { demoTaskID = t.task_id }
-        guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
-        let key = TaskBook.run(session: brainSession, task: t.task_id)
-        let planned = tasks.first { $0.run == key }?.steps.count ?? 0
-        demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
-        forcedMode = nil
-        connect()
     }
 
     func stop() {
@@ -621,7 +587,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on && provider == "Custom" { return }
+        if on && (!canDrive || provider == "Custom") { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it
@@ -661,6 +627,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
+        guard canDrive else { disableDrive(); return }
         if handsFree || handsFreePending { setHandsFree(false) }
         session?.stopSpeaking()  // the talk shortcut silences Freefall at once
         guard !listening, !live else { return }
@@ -693,9 +660,8 @@ final class AppState: ObservableObject {
     // MARK: - Task bookkeeping
 
     func taskUpdated(_ t: TaskUpdated) {
-        TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
+        TaskBook.update(t, session: brainSession, mode: InputMode.drive.rawValue, in: &tasks)
         HistoryStore.save(tasks)
-        demoProgress(t)
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {

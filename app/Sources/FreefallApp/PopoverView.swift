@@ -2,7 +2,7 @@ import FreefallClient
 import FreefallCore
 import SwiftUI
 
-/// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
+/// Menu-bar popover: ask, watch the steps. Width 360.
 struct PopoverView: View {
     @ObservedObject var state: AppState
     var openSettings: () -> Void = {}
@@ -18,7 +18,7 @@ struct PopoverView: View {
             if state.status == .connected {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
-            askField.padding(.horizontal, 14)
+            askField.disabled(!state.canDrive).padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
             if let t = state.current {
@@ -49,7 +49,9 @@ struct PopoverView: View {
     func brainProblem(_ note: String) -> some View {
         let failed: Bool = { if case .unreachable = state.status { return true }; return false }()
         return HStack(alignment: .top, spacing: 8) {
-            if failed {
+            if state.status == .off {
+                Image(systemName: "pause.circle").foregroundStyle(P.ink2)
+            } else if failed {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.cutaway)
             } else {
                 ProgressView().controlSize(.mini)
@@ -153,11 +155,11 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 7) {
             if state.provider == "Custom" { HandsFreeToggle(state: state).padding(.bottom, 3) }
             else { liveToggle.padding(.bottom, 3) }
-            ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
-            Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
-                 ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
-                 : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+            if !state.driveConsent {
+                Button("Enable Drive in Settings", action: openSettings).buttonStyle(LinkButton())
+            } else {
+                Text("Drive · Press Esc twice to stop").font(T.caption).foregroundStyle(P.ink2)
+            }
         }
     }
 

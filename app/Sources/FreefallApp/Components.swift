@@ -30,59 +30,6 @@ struct Keycap: View {
     }
 }
 
-/// Dry-run | Background | Drive | Guide, styled like the mock (white selected segment on a sunken track).
-struct ModeSegments: View {
-    @Binding var mode: InputMode
-    var driveAllowed: Bool
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(InputMode.allCases, id: \.self) { m in
-                let disabled = m == .drive && !driveAllowed
-                Button { if !disabled { mode = m } } label: {
-                    Text(m.title)
-                        .font(.system(size: 12, weight: mode == m ? .semibold : .regular))
-                        .foregroundStyle(disabled ? P.ink3 : P.ink)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 24)
-                        .background {
-                            if mode == m {
-                                RoundedRectangle(cornerRadius: Theme.Radius.segment).fill(P.surface)
-                                    .shadow(color: .black.opacity(0.08), radius: 1.5, y: 1)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(disabled ? "Turn on Allow Drive mode in Settings first" : m.note)
-                .accessibilityLabel(m.title)
-                .accessibilityAddTraits(mode == m ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 9).fill(P.surfaceSunken))
-        .animation(Theme.Motion.snappy, value: mode)
-    }
-}
-
-extension InputMode {
-    var title: String {
-        switch self {
-        case .dryRun: return "Dry-run"
-        case .background: return "Background"
-        case .drive: return "Drive"
-        case .guide: return "Guide"
-        }
-    }
-    var note: String {
-        switch self {
-        case .dryRun: return "Shows what it would do. Nothing is clicked."
-        case .background: return "Acts in your apps while you keep working. Your pointer stays put."
-        case .drive: return "Uses your real mouse and keyboard. Move to take over."
-        case .guide: return "Explains, points and draws. You do the clicking; it never acts."
-        }
-    }
-}
-
 /// 16 pt status glyph for a step or task.
 struct StepGlyph: View {
     let status: Step.Status

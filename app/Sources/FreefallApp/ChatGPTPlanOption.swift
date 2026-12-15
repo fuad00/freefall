@@ -16,8 +16,13 @@ extension AppState {
             provider = ChatGPTPlan.providerName
             model = BrainLaunch.provider(named: provider).defaultModel
         } else {
-            provider = defaults.string(forKey: "providerBeforeChatGPT") ?? "OpenAI"
-            model = defaults.string(forKey: "modelBeforeChatGPT") ?? BrainLaunch.provider(named: provider).defaultModel
+            let previous = defaults.string(forKey: "providerBeforeChatGPT") ?? "OpenAI"
+            if Self.driveProviders.contains(where: { $0.name == previous }) {
+                provider = previous
+                model = defaults.string(forKey: "modelBeforeChatGPT") ?? BrainLaunch.provider(named: previous).defaultModel
+            } else {
+                selectProvider("Custom")
+            }
         }
         brainSettingsChanged()
     }

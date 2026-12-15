@@ -3,10 +3,10 @@ import FreefallCore
 import SwiftUI
 
 /// One page per permission, then pick a model, what Freefall sends (accepted
-/// once, before any frame leaves), a dry run, and "Say hi".
+/// once, before any frame leaves), Drive consent, and "Say hi".
 /// 540 x 470, hidden title bar.
 struct OnboardingView: View {
-    enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, share, tryIt, sayHi }
+    enum Page: Int, CaseIterable { case microphone, screen, accessibility, model, share, drive, sayHi }
 
     @ObservedObject var state: AppState
     @StateObject var perms = PermissionsModel()
@@ -62,7 +62,7 @@ struct OnboardingView: View {
         case .microphone: return mic.status == .authorized
         case .screen: return perms.screen
         case .accessibility: return perms.accessibility
-        case .model, .share, .tryIt, .sayHi: return false
+        case .model, .share, .drive, .sayHi: return false
         }
     }
 
@@ -104,8 +104,8 @@ struct OnboardingView: View {
                         pane: "", waiting: "")
         case .share:
             return Copy(title: "What Freefall sends", body: "", pane: "", waiting: "")
-        case .tryIt:
-            return Copy(title: "Try a dry run", body: "Freefall looks at your screen and plans its steps. Dry run: it draws where it would act and clicks nothing.",
+        case .drive:
+            return Copy(title: "Allow Drive", body: "Freefall uses your mouse and keyboard. Move the pointer to take over or press Esc twice to stop.",
                         pane: "", waiting: "")
         case .sayHi:
             return Copy(title: "Say hi", body: "Hold \(Freefall.talkShortcut) and say hello. Let go when you are done.", pane: "", waiting: "")
@@ -123,8 +123,13 @@ struct OnboardingView: View {
             modelPicker
         } else if page == .share {
             ShareConsent(state: state) { next() }
-        } else if page == .tryIt {
-            tryIt
+        } else if page == .drive {
+            Button("Allow Drive") {
+                state.driveConsent = true
+                state.connect()
+                next()
+            }.buttonStyle(PrimaryButton())
+            Button("Not now") { state.onboarded = true; finish() }.buttonStyle(LinkButton())
         } else if page == .sayHi {
             HStack(spacing: 8) {
                 keycap("control", "⌃", lit: state.listening)
@@ -195,7 +200,7 @@ struct OnboardingView: View {
                 state.selectProvider(name)
                 keyDraft = KeychainDraft()
             })) {
-                ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
+                ForEach(AppState.driveProviders, id: \.name) { Text($0.name).tag($0.name) }
             }
             .labelsHidden().frame(width: 130)
             .accessibilityLabel("Provider")
@@ -228,12 +233,6 @@ struct OnboardingView: View {
         ChatGPTPlanRow(state: state).padding(.bottom, 12)
         HStack(spacing: 10) {
             Button("Continue") { next() }.buttonStyle(PrimaryButton())
-            if !hasKey {
-                Button("Use the Demo model") {
-                    state.provider = "Demo"
-                    state.model = "demo"
-                }.buttonStyle(LinkButton())
-            }
         }
     }
 
@@ -242,58 +241,6 @@ struct OnboardingView: View {
         if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
             if chosen.name == "Custom" { state.catalogRevision = UUID() }
             state.brainSettingsChanged()
-        }
-    }
-
-    // MARK: - Dry run
-
-    @ViewBuilder var tryIt: some View {
-        HStack(spacing: 6) {
-            switch state.demo {
-            case .idle:
-                Image(systemName: hasKey ? "eye" : "bolt").foregroundStyle(P.ink3).font(.system(size: 12))
-                Text(hasKey ? "Model: \(state.providerSpec)"
-                     : "No key yet? Instant commands like \u{201C}scroll down\u{201D} and \u{201C}next tab\u{201D} need no model.")
-                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
-            case .running:
-                ProgressView().controlSize(.mini)
-                Text(state.brainNote ?? (state.status == .connected ? "Planning on your screen" : "Connecting"))
-                    .font(T.callout).foregroundStyle(P.ink2).lineLimit(1)
-            case .done(let n, let said):
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(P.landed).font(.system(size: 12))
-                if state.demoInstant {
-                    Text("\u{201C}\(AppState.instantDemoText)\u{201D} ran instantly: no model, no key, no network. "
-                         + "Dry run, so nothing moved. Try \u{201C}next tab\u{201D} or \u{201C}zoom in\u{201D} any time.")
-                        .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
-                } else {
-                    Text((said.isEmpty ? "" : "\u{201C}\(said)\u{201D}\n") + "Planned \(n) step\(n == 1 ? "" : "s"). Nothing was clicked or typed.")
-                        .font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
-                }
-            case .failed(let why):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(P.cutaway).font(.system(size: 12))
-                Text(why).font(T.callout).foregroundStyle(P.ink2).lineLimit(2).textSelection(.enabled)
-            }
-        }
-        .frame(minHeight: 34, alignment: .topLeading)
-        .padding(.bottom, 12)
-        HStack(spacing: 10) {
-            if case .done = state.demo {
-                Button("Continue") { next() }.buttonStyle(PrimaryButton())
-                Button("Run again") { state.demoInstant ? state.runInstantDemo() : state.runDemo() }.buttonStyle(SecondaryButton())
-            } else if !hasKey {
-                // No key yet: the instant command is the first thing that works.
-                Button("Try \u{201C}\(AppState.instantDemoText)\u{201D}") { state.runInstantDemo() }.buttonStyle(PrimaryButton())
-                    .disabled(state.demo == .running)
-                Button("Run a dry run") { state.runDemo() }.buttonStyle(SecondaryButton())
-                    .disabled(state.demo == .running)
-                Button("Skip") { next() }.buttonStyle(LinkButton())
-            } else {
-                Button("Run a dry run") { state.runDemo() }.buttonStyle(PrimaryButton())
-                    .disabled(state.demo == .running)
-                Button("Try \u{201C}\(AppState.instantDemoText)\u{201D}") { state.runInstantDemo() }.buttonStyle(SecondaryButton())
-                    .disabled(state.demo == .running)
-                Button("Skip") { next() }.buttonStyle(LinkButton())
-            }
         }
     }
 
@@ -366,17 +313,9 @@ struct OnboardingView: View {
                     CornerBrackets().stroke(P.canopy, lineWidth: 2).frame(width: 220, height: 84)
                     BuddyView(state: .idle).scaleEffect(1.5).offset(x: 102, y: 34)
                 }
-            case .tryIt:
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.85))
-                        .frame(width: 200, height: 120)
-                        .shadow(color: .black.opacity(0.15), radius: 10, y: 6)
-                    Circle().stroke(P.canopy, style: StrokeStyle(lineWidth: 2, dash: [4, 3])).frame(width: 40, height: 40)
-                        .offset(x: 40, y: 10)
-                    Text("DRY RUN").font(.system(size: 10, weight: .bold)).tracking(1).foregroundStyle(P.canopy)
-                        .offset(x: -54, y: -42)
-                    BuddyView(state: .working).scaleEffect(1.6).offset(x: 40 + 18, y: 10 + 18)
-                }
+            case .drive:
+                Image(systemName: "cursorarrow.motionlines")
+                    .font(.system(size: 74)).foregroundStyle(P.canopy)
             case .sayHi:
                 ZStack {
                     ForEach(0..<2) { i in

@@ -70,6 +70,7 @@ extension AppState {
             return
         }
         guard !handsFree, !handsFreePending else { return }
+        guard canDrive else { handsFreeNote = "Разрешите Drive в Settings → Safety."; return }
         guard provider == "Custom", autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
             handsFreeNote = "В Models выберите Custom и включите автозапуск локального Brain."
             return
@@ -95,7 +96,7 @@ extension AppState {
     /// One attempt only. An external brain must never receive continuous microphone audio.
     func beginHandsFree() {
         handsFreeNote = nil
-        guard status == .connected, provider == "Custom", disclosureAccepted, !live, !listening,
+        guard canDrive, status == .connected, provider == "Custom", disclosureAccepted, !live, !listening,
               autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
               localVoiceSession, brain.running, brain.spec == providerSpec, session?.stopped == false else {
             handsFreeNote = "Нужен Brain, запущенный самим Freefall. Проверьте адрес и порт в Models."
