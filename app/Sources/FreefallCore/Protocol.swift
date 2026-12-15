@@ -430,8 +430,11 @@ public struct FrameMeta: Codable, Equatable, Sendable {
     /// Target-app capture: the number of the app's windows in the frame. A
     /// change (a dialog or sheet opened) always matters, however small.
     public var windows: Int?
+    /// True when this frame carries drawn Set-of-Mark numbered tags matching
+    /// the element table (omitted otherwise).
+    public var marks: Bool?
     public init(seq: UInt32, width: Int, height: Int, display: UInt32, scale: Double, changedRect: [Int]?, region: [Double]? = nil,
-                windows: Int? = nil) {
+                windows: Int? = nil, marks: Bool? = nil) {
         self.seq = seq
         self.width = width
         self.height = height
@@ -440,6 +443,7 @@ public struct FrameMeta: Codable, Equatable, Sendable {
         self.changed_rect = changedRect
         self.region = region
         self.windows = windows
+        self.marks = marks
     }
 }
 
@@ -452,6 +456,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
+    /// True when the brain enabled Set-of-Mark numbered frame annotations.
+    public var marks: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {

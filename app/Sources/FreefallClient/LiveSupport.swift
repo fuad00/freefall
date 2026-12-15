@@ -36,16 +36,20 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        let (name, found, _) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
-        guard let a, let m = mapping else { return (nil, []) }
+    /// each listed element with its AX handle, plus the pixel rectangles of
+    /// secure text fields (which are never listed) so frame tags can avoid them.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int)
+        -> (String?, [(AXNode, AXElementInfo)], [CGRect])
+    {
+        guard let a, let m = mapping else { return (nil, [], []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
+        var secureRects: [CGRect] = []
         // Each node with the nearest named ancestor and the dialog text it
         // inherits (ElementContext), for the brain's safety gate.
         var stack = root.allWindows.map { ($0, "", "") }
@@ -53,7 +57,10 @@ public enum AXSearch {
         while let (n, ancestor, dialog) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
             let role = n.role, subrole = n.subrole
-            if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
+            if isSecure(role: role, subrole: n.subrole) {
+                if let f = n.frame, let r = pixelRect(f, mapping: m) { secureRects.append(r) }
+                continue  // and nothing under it
+            }
             let title = n.title, label = n.label
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
@@ -81,7 +88,21 @@ public enum AXSearch {
                 stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog) })
             }
         }
-        return (a.localizedName, out)
+        return (a.localizedName, out, secureRects)
+    }
+
+    /// An AX frame in Quartz points mapped to a clamped rectangle in frame
+    /// pixels (top-left origin); nil when fully outside the captured area.
+    static func pixelRect(_ f: CGRect, mapping m: Mapping) -> CGRect? {
+        guard m.display.widthPt > 0, m.display.heightPt > 0 else { return nil }
+        let sx = Double(m.shotW) / m.display.widthPt
+        let sy = Double(m.shotH) / m.display.heightPt
+        let x0 = max(0, min(Double(m.shotW), (Double(f.minX) - m.display.x) * sx))
+        let y0 = max(0, min(Double(m.shotH), (Double(f.minY) - m.display.y) * sy))
+        let x1 = max(0, min(Double(m.shotW), (Double(f.maxX) - m.display.x) * sx))
+        let y1 = max(0, min(Double(m.shotH), (Double(f.maxY) - m.display.y) * sy))
+        let r = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+        return r.width >= 1 && r.height >= 1 ? r : nil
     }
 
     /// A dialog's title and the text in it (static texts, a bounded walk,

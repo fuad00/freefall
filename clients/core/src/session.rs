@@ -204,6 +204,7 @@ impl<T: Transport> Client<T> {
             changed_rect: None,
             region: private.then_some(plan.region),
             windows: plan.windows,
+            marks: None,
         };
         self.send(ev::FRAME_META, &meta)?;
         self.frames.push_back((

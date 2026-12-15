@@ -993,6 +993,9 @@ class Brain:
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         table = self.table
+        # Marks are only explained when the client says this frame carries them
+        # and there is an element table for the model to match them to.
+        marks = bool(table) and frame.meta.get("marks") is True
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -1033,6 +1036,7 @@ class Brain:
             elements=table.lines(self.space) if table else None,
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
+            marks=marks,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
@@ -1048,6 +1052,7 @@ class Brain:
             pointer=self.pointer is not None and not self.cfg.guide,
             elements=bool(table),
             guide=self.cfg.guide,
+            marks=marks,
             platform=self.cfg.platform,
             language=self.cfg.language,
             app_client=self.cfg.app_client,

@@ -206,6 +206,7 @@ class Session:
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
         self.app_notes = getattr(cfg, "app_notes", True)  # per-app notes in the prompt
+        self.marks = bool(getattr(cfg, "marks", False))
         self.last_error = None
         self.capabilities = set()
         # (t, verb, line) per acknowledged mutating command, newest ACTION_TIMES_KEPT
@@ -347,6 +348,7 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            **({"marks": True} if self.marks else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
 
@@ -468,15 +470,17 @@ class Session:
             raise ValueError("invalid event data")
         match event["type"]:
             case "media.frame.meta":
-                if type(d["seq"]) is not int or (
-                    "display" in d and (type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF)
-                ):
+                if type(d["seq"]) is not int or ("display" in d and (
+                    type(d["display"]) is not int or not 0 <= d["display"] <= 0xFFFFFFFF
+                )) or ("marks" in d and type(d["marks"]) is not bool):
                     raise ValueError("invalid frame metadata")
                 for f in self.ring.latest(self.cfg.ring_size):
                     if f.seq == d["seq"]:
                         f.meta.update(
                             {k: d[k] for k in ("display", "scale", "changed_rect", "region", "windows") if k in d}
                         )
+                        if self.marks and d.get("marks") is True:
+                            f.meta["marks"] = True
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False

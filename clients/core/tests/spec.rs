@@ -118,6 +118,7 @@ fn client_payloads_fit_the_spec() {
             changed_rect: Some(vec![]),
             region: Some([0.0; 4]),
             windows: Some(1),
+            marks: Some(true),
         },
     );
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });

@@ -116,6 +116,8 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    /// The brain said this session wants numbered Set-of-Mark frame tags.
+    var marksEnabled = false
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
@@ -514,11 +516,36 @@ public final class ClientSession {
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 
+    /// The wire JPEG and meta for one captured frame. When marks are off
+    /// (the default) or there is no matching element table, the original
+    /// bytes go out untouched and `marks` is omitted.
+    func outgoingFrame(_ f: CapturedFrame) -> (jpeg: Data, meta: FrameMeta) {
+        var meta = f.meta
+        guard marksEnabled, let last = lastTable, last.size == [f.width, f.height], !last.entries.isEmpty else {
+            return (f.jpeg, meta)
+        }
+        let elements = last.entries.compactMap { $0.info.n == nil ? nil : $0.info }
+        guard !elements.isEmpty else { return (f.jpeg, meta) }
+        let marked: Data?
+        if let image = f.image,
+           let annotated = FrameAnnotator.annotate(image, elements: elements, secureRects: lastSecureRects)
+        {
+            marked = FrameAnnotator.jpeg(annotated, quality: config.capture.jpegQuality)
+        } else {
+            marked = FrameAnnotator.annotate(jpeg: f.jpeg, elements: elements, secureRects: lastSecureRects,
+                                             quality: config.capture.jpegQuality)
+        }
+        guard let marked else { return (f.jpeg, meta) }
+        meta.marks = true
+        return (marked, meta)
+    }
+
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen else { return }
         lastCaptureFailure = nil
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
+        let out = outgoingFrame(f)
+        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: out.jpeg))
+        send(EventType.mediaFrameMeta, out.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
@@ -531,6 +558,7 @@ public final class ClientSession {
 
     var tables = ElementTableStore<AXNode>()
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var lastSecureRects: [CGRect] = []
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
@@ -554,14 +582,14 @@ public final class ClientSession {
         axWork.async { [weak self] in
             let t0 = Date()
             let app = AXSearch.app(target: target, bound: bound)
-            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
+            let (entries, truncated, secureRects) = ElementReader.readTable(of: app, mapping: mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.readingElements = false
                 self.elementReads.append(ms)
                 if self.elementReads.count > 200 { self.elementReads.removeFirst(100) }
-                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated)
+                self.publishTable(seq: seq, mapping: mapping, entries: entries, truncated: truncated, secureRects: secureRects)
                 if let next = self.pendingElements {
                     self.pendingElements = nil
                     self.refreshElements(seq: next.seq, mapping: next.mapping)
@@ -570,8 +598,10 @@ public final class ClientSession {
         }
     }
 
-    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
+    func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool,
+                      secureRects: [CGRect] = []) {
         guard connection.isOpen else { return }
+        lastSecureRects = secureRects
         let size = [mapping.shotW, mapping.shotH]
         if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
             send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
@@ -643,6 +673,7 @@ public final class ClientSession {
         case EventType.sessionCreated:
             if let c = try? env.payload(SessionCreated.self) {
                 sessionID = c.session
+                marksEnabled = c.marks == true
                 events.connected(c)
             }
         case EventType.labelUpdated:
