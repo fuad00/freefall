@@ -117,10 +117,10 @@ enum Probe {
         if let r = ScreenCapturer.appRegion(pid: a.processIdentifier, in: d) { d = r }
         let m = Displays.mapping(for: d)
         let t0 = Date()
-        var (entries, truncated) = ElementReader.table(of: a, mapping: m)
+        var (entries, truncated, _) = ElementReader.table(of: a, mapping: m)
         let first = Date().timeIntervalSince(t0) * 1000
         let t1 = Date()
-        (entries, truncated) = ElementReader.table(of: a, mapping: m)
+        (entries, truncated, _) = ElementReader.table(of: a, mapping: m)
         let warm = Date().timeIntervalSince(t1) * 1000
         print(String(format: "frame %dx%d, %d elements%@, read %.0f ms (warm %.0f ms)", m.shotW, m.shotH, entries.count,
                      truncated ? " (truncated)" : "", first, warm))
@@ -137,7 +137,13 @@ enum Probe {
             guard let cmd = CommandParser.parse(l)?.command, let n = cmd.element else { print("  REJECT \(l): not an element line"); continue }
             guard let e = byN[n] else { print("  FAIL \(l): no element #\(n)"); continue }
             let t = Date()
-            let out = exec.executeElement(cmd, node: e.ref, expected: e.snapshot, mapping: m)
+            let out: ExecOutcome
+            switch e.ref {
+            case .ax(let node):
+                out = exec.executeElement(cmd, node: node, expected: e.snapshot, mapping: m)
+            case .text(let target):
+                out = exec.executeTextElement(cmd, target: target, expected: e.snapshot, mapping: m)
+            }
             let obs = out.observed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
             print(String(format: "  %@ %@  via=%@%@  %.0f ms  %@", out.ok ? "ok  " : "FAIL", l, out.via,
                          out.error.map { " error=\($0)" } ?? "", Date().timeIntervalSince(t) * 1000, obs))

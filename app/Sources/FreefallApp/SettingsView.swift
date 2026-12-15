@@ -243,6 +243,8 @@ struct SettingsView: View {
             Section(header: FormHeader("What the model sees")) {
                 Toggle("Let the model see Freefall", isOn: $state.letModelSeeFreefall)
                 Text("Off: the buddy, pills and popover are hidden from screen capture.").font(T.callout).foregroundStyle(P.ink2)
+                Toggle("Read text on screen when an app has few controls", isOn: $state.textRecognitionEnabled)
+                Text("Text is recognized on this Mac. Visible labels are shared with your configured model.").font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Permissions")) {
                 permissionRow("Screen Recording", CGPreflightScreenCaptureAccess()) {

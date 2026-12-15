@@ -180,12 +180,13 @@ class Config:
     marks: bool = False
 
     # brain
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    max_turns: int = 30
+    max_seconds: float = 180.0
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    element_budget: int = 40  # max element rows in each planner prompt
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -263,6 +264,9 @@ class Config:
         ):
             raise ValueError(f"config 'act_min_confidence' must be between 0 and 1, got {self.act_min_confidence!r}")
         self.act_min_confidence = float(self.act_min_confidence)
+
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError(f"config 'element_budget' must be an integer >= 1, got {self.element_budget!r}")
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -447,6 +451,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    if cfg.element_budget < 1:
+        raise ConfigError(f"config 'element_budget' must be an integer >= 1, got {cfg.element_budget!r}")
     return cfg
 
 

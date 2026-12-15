@@ -96,9 +96,10 @@ import Testing
         let created = try JSONDecoder().decode(SessionCreated.self, from: Data(#"{"session":"s","brain":"b","marks":true}"#.utf8))
         #expect(created.marks == true)
         let el = AXElementInfo(role: "AXButton", title: "Go", x: 1, y: 2, w: 3, h: 4, n: 1, enabled: false,
-                               help: "Go there", ancestor: "Toolbar", dialog: "Delete it?")
+                               help: "Go there", ancestor: "Toolbar", dialog: "Delete it?", source: "text")
         #expect(try keys(AXElements(table: "t", frameSeq: 1, frame: [2, 3], elements: [el], truncated: true)).isSubset(of: known("AXElements")))
         #expect(try keys(el).isSubset(of: known("AXElement")))
+        #expect(try keys(el).contains("source"))
         #expect(try keys(CommandResult(cmdID: "c", ok: true, at: 1, error: "x", observed: [:])).isSubset(of: known("CommandResult")))
         #expect(try keys(InputNack(scope: .escape, cmdIDs: [], released: [])).isSubset(of: known("InputNack")))
     }

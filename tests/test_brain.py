@@ -504,3 +504,38 @@ def test_scrolling_that_changes_nothing_is_stuck():
     brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
     result = asyncio.run(brain.run("find the pricing table"))
     assert result.status == "stuck" and result.turns == 3
+
+
+def test_reviewed_turns_separate_layout_retries_from_work():
+    brain, _, _, _ = make("", review_actions=True, max_turns=2, max_replans=2)
+    calls = []
+
+    async def step(turn):
+        calls.append(turn)
+        brain._stale_plan = turn in (1, 3)
+        brain._progress = not brain._stale_plan
+        return 0, False
+
+    brain._turn = step
+    result = asyncio.run(brain.run("Retry moved controls"))
+    assert result.status == "max_turns"
+    assert calls == [1, 2, 3, 4]
+
+
+def test_reviewed_unstable_layout_has_a_bounded_budget():
+    brain, _, _, _ = make("", review_actions=True, max_turns=1, max_replans=2)
+
+    async def stale(turn):
+        brain._stale_plan = True
+        return 0, False
+
+    brain._turn = stale
+    result = asyncio.run(brain.run("Do not loop"))
+    assert result.status == "stuck" and result.turns == 3
+    assert "Replan" in result.error
+
+
+def test_reviewed_no_progress_stops_after_three_turns():
+    brain, _, _, _ = make("", review_actions=True, max_turns=30)
+    result = asyncio.run(brain.run("No output"))
+    assert result.status == "stuck" and result.turns == 3

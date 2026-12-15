@@ -107,7 +107,7 @@ import Testing
         let jpeg = try #require(FrameAnnotator.jpeg(original, quality: 0.8))
         let info = AXElementInfo(role: "AXButton", title: "Search", x: 20, y: 20, w: 60, h: 24, n: 1)
         let snap = ElementSnapshot(role: "AXButton", name: "Search", frame: [20, 20, 60, 24], enabled: true, pid: 1)
-        let entry = ElementEntry(info: info, actionable: true, snapshot: snap, ref: AXNode.systemWide)
+        let entry = ElementEntry(info: info, actionable: true, snapshot: snap, ref: ElementTarget.ax(AXNode.systemWide))
         let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: Double(w), heightPt: Double(h), scale: 1)
         let frame = CapturedFrame(jpeg: jpeg, seq: 1, ts: 1, width: w, height: h, display: display,
                                   changedRect: [0, 0, w, h], cropped: false, windows: nil, image: original)

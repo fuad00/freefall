@@ -8,7 +8,7 @@ import time
 from io import BytesIO
 
 from PIL import Image
-from .review import lost_label, named_destination, peers, removal_scope, review, visible_change
+from .review import approve_batch, lost_label, named_batch, named_destination, peers, removal_scope, review, visible_change
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -356,6 +356,11 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
+    def focused_element(self) -> dict | None:
+        """The client's last reported AX focus ({role, title}), or None."""
+        focus = self.executor.s.state.get("ax_focus")
+        return focus if isinstance(focus, dict) else None
+
     def notes_app(self):
         """The target app when the session has one (input goes only there),
         else the app the client reports in front."""
@@ -515,6 +520,44 @@ class SessionBrain(Brain):
     _previous_view = None
     _repeat_warned = False
 
+    _expected_owners = None
+    _scope_front = None
+
+    async def _plan_stream(self, messages, images, frame):
+        if (self.cfg.review_actions and self.elements and self.elements.latest
+                and not self.table and self.elements.latest.fits(frame.width, frame.height)):
+            self._stale_plan = True
+            return
+        if self.cfg.review_actions and self.table and not self._scope:
+            candidate = named_batch(self.task, self.table)
+            if candidate:
+                control, labels, selected = candidate
+                if not await approve_batch(self.provider, self.task, frame, control, labels, selected):
+                    self.killswitch.trigger("Не удалось однозначно определить набор целей."
+                                            if self.cfg.russian_replies else "Ambiguous selection.")
+                    return
+                self._scope = candidate
+                self._scope_front = self.frontmost_app()
+                self._expected_owners = set(labels)
+        if self._scope and self._expected_owners is not None:
+            if not self.table:
+                self._stale_plan = True
+                return
+            control, original, selected = self._scope
+            current = peers(self.table, control)
+            if self.frontmost_app() != self._scope_front or current.keys() != self._expected_owners:
+                self.killswitch.trigger("The original controls changed unexpectedly.")
+                return
+            for owner in reversed(selected):
+                if owner in current:
+                    # Resolve anew; never replay an old ID or a coordinate.
+                    yield f"press #{current[owner]}\n"
+                    return
+            yield 'done "Done."\n'
+            return
+        async for chunk in super()._plan_stream(messages, images, frame):
+            yield chunk
+
     async def _within_scope(self, cmd, frame):
         if cmd.verb != "el_press" or not self.table:
             return self._scope is None
@@ -527,6 +570,8 @@ class SessionBrain(Brain):
             if len(selected) < 2:
                 return True
             self._scope = control, labels, selected
+            self._scope_front = self.frontmost_app()
+            self._expected_owners = set(labels)
         original_control, original, selected = self._scope
         current = peers(self.table, original_control)
         owner = self.table.container_name(control)
@@ -617,6 +662,9 @@ class SessionBrain(Brain):
                 not self.executor.focused() or self.executor.s.front_seq >= frame.seq
             ):
                 decision = "FOCUS_CHANGED"
+            elif (decision == "ALLOW" and cmd.verb == "el_press" and self.elements
+                  and self.elements.latest is not self.table):
+                decision = "TABLE_CHANGED"
             elif decision == "ALLOW" and stale(cmd, frame, self.ring.newest(), self.clock.now()):
                 decision = "STALE"
             print(f"drive turn={timing.turn} frame={frame.seq} verb={cmd.verb} "
@@ -631,6 +679,7 @@ class SessionBrain(Brain):
                 timing.dispatched_t = self.clock.now()
                 self._finish_timing(timing)
                 if decision == "TABLE_CHANGED":
+                    self._stale_plan = True
                     self._refused_turn = True
                     self.feedback.append("No action taken. The layout changed. Re-read the new IDs.")
                     return
@@ -658,6 +707,9 @@ class SessionBrain(Brain):
                 self.killswitch.trigger(reason if self.cfg.russian_replies else f"Action review: {decision}")
                 return
         await super()._run_act(cmd, timing, frame, assessment)
+        if guarded and timing.extra.get("error") == "stale_target":
+            self._stale_plan = True
+            self._refused_turn = True
         if guarded and not timing.extra.get("error") and timing.extra.get("verdict") != "deny":
             # Keep the original view for an open-only request. For subsequent
             # work compare against the view in which the first input was planned.
@@ -674,6 +726,13 @@ class SessionBrain(Brain):
                 self._previous_view = frame if location else None
                 self._repeat_warned = False
             self._last_input = (cmd, frame)
+
+    async def _early_done(self):
+        # A generic completion estimate cannot override outstanding named items.
+        if self._scope and self._expected_owners is not None:
+            if self._expected_owners.intersection(self._scope[2]):
+                return 0.0
+        return await super()._early_done()
 
     async def _verify_done(self, summary):
         verdict = await super()._verify_done(summary)
@@ -748,6 +807,7 @@ class SessionBrain(Brain):
 
         if self.cfg.review_actions and self._last_input and not self.killswitch.stopped:
             cmd, frame = self._last_input
+            self._progress = cmd.verb == "open" and self._switched_app
             self._last_input = None
             if cmd.verb in ("click", "double", "press", "type", "el_press", "el_type"):
                 if cmd.verb == "el_press":
@@ -767,16 +827,33 @@ class SessionBrain(Brain):
                 elif latest.jpeg == frame.jpeg:
                     self.feedback.append("No visible change. Do not repeat that action. Check focus or ask the user.")
                     self._unchanged = (cmd.raw, frame.jpeg)
-        if (self._scope and not self.killswitch.stopped and not self.interrupted.is_set()
-                and self._last_dispatch_t is not None):
-            control, original, selected = self._scope
-            fresh = self.ring.newest()
-            table = await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=0.9)
-            if table and table.frame_seq >= fresh.seq:
-                remaining = peers(table, control)
-                if remaining and set(remaining) == set(original) - set(selected):
-                    # No more input. The ordinary before/after verifier still has to agree.
-                    self._done_summary = "Готово." if self.cfg.russian_replies else "Done."
+            if cmd.verb != "move" and not self.killswitch.stopped:
+                self._progress |= visible_change(frame, self.ring.newest())
+            if (self._scope and cmd.verb == "el_press" and not self.killswitch.stopped
+                    and not self.interrupted.is_set() and self._expected_owners is not None):
+                control, original, selected = self._scope
+                owner = self.table.container_name(cmd.args["element"])
+                expected = self._expected_owners - {owner}
+                fresh = self.ring.newest()
+                table = await self.elements.wait_for(fresh.seq, fresh.width, fresh.height, timeout=1.5)
+                # Some AX snapshots briefly omit a row during layout. Wait for evidence,
+                # never repeat the input while the outcome is unknown.
+                if table and expected and peers(table, control).keys() != expected:
+                    try:
+                        table = await asyncio.wait_for(self.elements.next_table(table), 1.2)
+                    except TimeoutError:
+                        pass
+                if (not table or table.frame_seq < fresh.seq or not expected
+                        or self.frontmost_app() != self._scope_front
+                        or peers(table, control).keys() != expected):
+                    self.killswitch.trigger("Не удалось проверить изменение списка." if self.cfg.russian_replies
+                                            else "Unexpected list change after action.")
+                    self._done_summary = None
+                else:
+                    self._expected_owners = expected
+                    self._progress = True
+                    if expected == set(original) - set(selected):
+                        self._done_summary = "Готово." if self.cfg.russian_replies else "Done."
         await self.report_updates()
         return result
 

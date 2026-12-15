@@ -23,6 +23,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    ELEMENT_REF_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MUTATING,
@@ -38,6 +39,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import MAX_ELEMENTS
 from ..providers.base import Message, Provider
 from ..safety.gate import FOCUS_KEYS, MODIFIER_KEYS, SafetyGate, Verdict, leaves_field_at
 from ..safety.killswitch import KillSwitch
@@ -75,8 +77,8 @@ def moves_focus(cmd: Command) -> bool:
 
 @dataclass
 class BrainConfig:
-    max_turns: int = 6
-    max_seconds: float = 120.0
+    max_turns: int = 30
+    max_seconds: float = 180.0
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
@@ -96,6 +98,9 @@ class BrainConfig:
     # The user's spoken language (ISO 639-1, "" = not set): a hint in the
     # planner prompt. Command words stay English whatever it is.
     language: str = ""
+    # Maximum accessibility element rows in each planner prompt; rows over
+    # budget are ranked by relevance and the rest are hidden.
+    element_budget: int = MAX_ELEMENTS
     # Guide mode: the teaching prompt, and every line outside GUIDE_VERBS is
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
@@ -120,6 +125,12 @@ class BrainConfig:
     act_min_confidence: float = 0.6
     russian_replies: bool = False
     review_actions: bool = False
+    max_replans: int = 6
+    max_idle_turns: int = 3
+
+    def __post_init__(self):
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError("element_budget must be a positive integer")
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -331,6 +342,7 @@ class Brain:
         self._clarification_asked = False  # waiting for a Session reply: skip the rest of the turn
         self._clarification_no = False  # user said no: replan on the next turn
         self._in_pointer = False
+        self.recent_elements: list[int] = []  # element ids used recently, oldest first
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -346,6 +358,18 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    def focused_element(self) -> dict | None:
+        """The client's reported AX focus ({role, title}), or None."""
+        return None
+
+    def _remember_element(self, n) -> None:
+        if type(n) is not int:
+            return
+        if n in self.recent_elements:
+            self.recent_elements.remove(n)
+        self.recent_elements.append(n)
+        del self.recent_elements[:-16]
 
     def interrupt(self, reason: str = "user input") -> None:
         """Called from the input monitor (any thread) when the user takes over."""
@@ -1020,6 +1044,8 @@ class Brain:
             await self._after_execute(cmd, timing, frame)
             return
         res = await self.executor.execute(cmd, frame)
+        if cmd.verb in ELEMENT_REF_VERBS and res.error is None:
+            self._remember_element(cmd.args.get("el"))
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if moves_focus(cmd):
             self._note_focus_moved()
@@ -1429,6 +1455,10 @@ class Brain:
     def turn_hints(self) -> list[str]:
         return self.hints
 
+    async def _plan_stream(self, messages, images, frame):
+        async for chunk in self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens):
+            yield chunk
+
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
         frames = self.ring.latest(self.cfg.frames_per_turn)
@@ -1437,12 +1467,15 @@ class Brain:
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
+        previous_table = self.table
         self.table = None
         if self.elements:
             options = {"timeout": 0.9} if self.cfg.review_actions else {}
             self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height, **options)
             if self.cfg.review_actions and self.table and self.table.frame_seq < frame.seq:
                 self.table = None
+        if previous_table and (not self.table or previous_table.table != self.table.table):
+            self.recent_elements.clear()
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
@@ -1472,24 +1505,37 @@ class Brain:
             )
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
+        notes = self.tasks.notes(a.id if a else None)
+        if table:
+            query = self.task + ("\n" + notes[-1] if notes else "")
+            selected, dropped = table.select(
+                query,
+                budget=self.cfg.element_budget,
+                focused=self.focused_element(),
+                recent=self.recent_elements,
+            )
+            element_lines = table.format_lines(selected, self.space)
+            kept = len(selected)
+        else:
+            element_lines, kept, dropped = None, 0, 0
         hints = self.turn_hints()
         parts = dict(
             task=self.task,
             frame=frame,
             turn=turn,
-            max_turns=self.cfg.max_turns,
+            max_turns=self.cfg.max_turns + getattr(self, "_replans", 0),
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id if a else None),
+            notes=notes,
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=element_lines,
+            elements_truncated=bool(table and (table.truncated or dropped > 0)),
             guide=self.cfg.guide,
             marks=marks,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
@@ -1574,7 +1620,7 @@ class Brain:
             frame_t=frame.t,
             request_t=request_t,
             context=logged,
-            elements=len(table) if table else 0,
+            elements=len(table) if table else 0, elements_kept=kept, elements_dropped=dropped,
         )
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
@@ -1614,7 +1660,7 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        stream = self._plan_stream(messages, images, frame)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1922,7 +1968,8 @@ class Brain:
             await self.ground_target(task, first)
         result = RunResult("max_turns")
         turn = 0
-        while turn < self.cfg.max_turns:
+        replans = idle = 0
+        while turn - replans < self.cfg.max_turns:
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -1957,7 +2004,10 @@ class Brain:
             self._turn_rejected = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], []
+            self._stale_plan = False
+            self._progress = False
             changes0 = getattr(self.ring, "changes", None)
+            self._replans = replans
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -1986,6 +2036,22 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.cfg.review_actions and self._stale_plan and not self._progress:
+                if replans >= self.cfg.max_replans:
+                    result.status, result.error = "stuck", "Layout kept changing. Replan limit reached."
+                    break
+                replans += 1
+                await self._settle()
+                continue
+            if self.cfg.review_actions or self.cfg.background:
+                # Repeated refused shortcuts must not leave input held for the
+                # entire task budget. A successful background turn resets it.
+                progress = self._progress if self.cfg.review_actions else not self._refused_turn
+                idle = 0 if progress else idle + 1
+                if (idle >= self.cfg.max_idle_turns and not self._done_summary
+                        and not self._asked() and not self.pending_clarification):
+                    result.status, result.error = "stuck", f"No verified progress for {idle} turns."
+                    break
             if self._clarification_no:
                 # The user rejected the candidate target: replan on the next turn.
                 self._clarification_no = False
@@ -2029,7 +2095,7 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if not self.cfg.dry_run and turn - replans < self.cfg.max_turns:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."

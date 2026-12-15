@@ -749,6 +749,7 @@ async def _run_async(args, cfg: Config) -> int:
         config=BrainConfig(
             act_min_confidence=cfg.act_min_confidence,
             max_turns=cfg.max_turns,
+            element_budget=cfg.element_budget,
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,
             frames_per_turn=cfg.frames_per_turn,

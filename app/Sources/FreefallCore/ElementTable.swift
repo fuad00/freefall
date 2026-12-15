@@ -72,7 +72,10 @@ public enum ElementOrdering {
         -> ([ElementEntry<Ref>], Bool)
     {
         let tail = last.prefix(max(0, limit))
-        func group(_ e: ElementEntry<Ref>) -> Int { e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2 }
+        func group(_ e: ElementEntry<Ref>) -> Int {
+            if e.info.source == "text" { return 3 }  // recognized text rows stay after the AX table
+            return e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2
+        }
         let sorted = items.enumerated().sorted { a, b in
             let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
             let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)

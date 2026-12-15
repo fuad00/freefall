@@ -158,6 +158,8 @@ public final class Executor {
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// The Dock's process. Replaceable in tests.
     var dockPID: () -> pid_t? = { DockBar.pid }
+    /// Running pid for a target app name/bundle id. Replaceable in tests.
+    public var appPID: (String) -> pid_t? = { Apps.find($0)?.processIdentifier }
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -189,7 +191,7 @@ public final class Executor {
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
         if let name = targetApp {
-            return Apps.find(name)?.processIdentifier
+            return appPID(name)
         }
         if let p = point, let pid = Apps.pidAt(p, excluding: [ownPID]) { return pid }
         if let last = lastPID { return last }
@@ -711,6 +713,43 @@ public final class Executor {
         default:
             return fail("bad_command: not an element command")
         }
+    }
+
+    /// Act on a recognized-text row (`source: "text"`): `press #N` clicks the
+    /// centre of its box in Drive mode and posts a per-process click in
+    /// Background mode (never AX-first, because there is no AX element).
+    /// `point #N` shows it in Guide; other element verbs are refused.
+    public func executeTextElement(_ cmd: Command, target: TextTarget, expected: ElementSnapshot, mapping: Mapping?) -> ExecOutcome {
+        func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
+            ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
+        }
+        if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
+        let pid: pid_t
+        if let name = targetApp, let bound = appPID(name) { pid = bound }
+        else if targetApp == nil, mode == .drive, let front = frontmostPID(),
+                let c = expected.center, CaptureSource.showsTarget(c.x, c.y, stack: Self.liveStack(target: front)) {
+            pid = front
+        } else { return fail("no_target_app") }
+        guard expected.pid == pid else { return fail("off_target_element") }
+        let g = expected.frame
+        let center = expected.center.map { CGPoint(x: $0.x, y: $0.y) }
+        if cmd.isShow {
+            var out = ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), observed: ["source": "text"], cursor: center)
+            if g.count == 4 { out.area = CGRect(x: g[0], y: g[1], width: g[2], height: g[3]) }
+            return out
+        }
+        guard case .pressElement = cmd else { return fail("bad_command: text rows only support press #N") }
+        guard let m = mapping else { return fail("no_frame_mapping") }
+        let cx = min(max(target.x + target.w / 2, 0), max(0, m.shotW - 1))
+        let cy = min(max(target.y + target.h / 2, 0), max(0, m.shotH - 1))
+        // Background must bypass AX-first: a text row has no AX element.
+        let saved = preferAX
+        if mode == .background { preferAX = false }
+        defer { preferAX = saved }
+        var out = execute(.click(x: cx, y: cy, button: .left, count: 1), mapping: m)
+        if let center { out.cursor = center }
+        if out.ok { out.observed["source"] = "text" }
+        return out
     }
 
     /// `type #N`: focus the field (or click it), insert the text through AX,

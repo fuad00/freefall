@@ -76,6 +76,16 @@ import Testing
         #expect(!ElementOrdering.sameTable(all, few))
     }
 
+    @Test func recognizedTextRowsStayAfterAXRows() {
+        var text = entry("text", 0, 0, actionable: true, ref: 7)
+        text.info.source = "text"
+        let items = [text, entry("AXButton", 50, 100, actionable: true, ref: 2),
+                     entry("AXStaticText", 0, 0, actionable: false, ref: 1)]
+        let (all, _) = ElementOrdering.numbered(items)
+        #expect(all.map(\.ref) == [2, 1, 7])
+        #expect(all.last?.info.source == "text")
+    }
+
     @Test func storeKeepsTheLastTables() {
         var s = ElementTableStore<Int>(capacity: 2)
         let (t, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 9)])

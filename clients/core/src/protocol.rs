@@ -277,6 +277,9 @@ pub struct AxElement {
     /// `Some(false)` for a disabled element; omitted when enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// `"text"` for on-device text-recognition rows; omitted for AX rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub x: i64,
     pub y: i64,
     pub w: i64,

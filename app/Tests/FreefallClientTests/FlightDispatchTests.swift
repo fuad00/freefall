@@ -61,7 +61,7 @@ import Testing
         info.n = 1
         // The snapshot describes a button, but the actual node is an application.
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [880, 490, 40, 20], enabled: true, pid: 1)
-        let table = s.tables.add([ElementEntry(info: info, actionable: true, snapshot: snap, ref: AXNode.application(pid: 1))])
+        let table = s.tables.add([ElementEntry(info: info, actionable: true, snapshot: snap, ref: ElementTarget.ax(AXNode.application(pid: 1)))])
         var done: [(out: ExecOutcome, flying: Bool)] = []
         s.events.commandDone = { _, out in done.append((out, overlay.model.flight != nil)) }
         s.queue = [WireCommand(cmdID: "c1", line: "press #1", frameSeq: 1, mode: "dry-run",

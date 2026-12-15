@@ -353,3 +353,92 @@ def test_ask_off_has_no_destination_or_spoken_prompt(monkeypatch, line, decision
                         break
             assert s.pending_clarification is None
     asyncio.run(run())
+
+
+def test_named_batch_relocates_owner_after_reordering_and_rejects_collisions():
+    from freefall.elements import ElementTable
+    from freefall.server.review import named_batch, peers
+
+    def rows(*labels):
+        return ElementTable("t", 1, 800, 600, {
+            n: dict(role="AXButton", title="Dismiss", ancestor=label, x=80, y=n*40, w=18, h=18)
+            for n, label in enumerate(labels, 1)
+        })
+
+    task = "Dismiss all Delta notifications"
+    original = rows("Delta build", "Gamma", "Delta reports", "Deltaware")
+    control, owners, selected = named_batch(task, original)
+    assert selected == ("Delta build", "Delta reports")
+    assert len(owners) == 4
+    shifted = peers(rows("Gamma", "Delta build", "Deltaware"), control)
+    assert shifted["Delta build"] == 2
+    assert named_batch("Dismiss the first notification", original) is None
+    assert named_batch("Read all Delta notifications", original) is None
+    assert named_batch(task, rows("Delta", "Delta", "Gamma")) is None
+    assert named_batch("Dismiss all Delta and Gamma", original) is None
+
+
+def test_named_batch_requires_model_agreement_before_input():
+    from types import SimpleNamespace
+    from freefall.elements import ElementTable
+    from freefall.server.dispatch import SessionBrain
+    from freefall.safety.killswitch import KillSwitch
+
+    async def run():
+        worker = object.__new__(SessionBrain)
+        worker.cfg = SimpleNamespace(review_actions=True, russian_replies=False)
+        worker.killswitch = KillSwitch()
+        worker.elements = None
+        worker.provider = FakeProvider(script="[2]")
+        worker.task = "Закрой все карточки Project"
+        worker.table = ElementTable("a", 1, 800, 600, {
+            n: dict(role="AXButton", title="Закрыть", ancestor=label, x=3, y=n*30, w=18, h=18)
+            for n, label in enumerate(["Project 1", "Other", "Project 2"], 1)
+        })
+        assert not [line async for line in worker._plan_stream([], [], screenshot())]
+        assert worker.killswitch.stopped
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("wrong_change", [False, True])
+def test_named_group_checks_each_effect_before_next_press(monkeypatch, wrong_change):
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"step_done": 1.0}')
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True, confirmations=False) as (ws, s):
+            model = setup_plan(monkeypatch, s, "ALLOW", "ALLOW")
+
+            async def scene(seq, color, names):
+                await ws.send(frame(seq, color))
+                await send(ws, "media.frame.meta", seq=seq, display=7)
+                await send(ws, "ax.elements", frame_seq=seq, table=f"t{seq}", frame=[128, 96],
+                           elements=[dict(n=i, role="AXButton", title="Dismiss", ancestor=label,
+                                          x=80, y=15*i, w=12, h=12)
+                                     for i, label in enumerate(names, 1)])
+
+            await send(ws, "client.state", frontmost_app="Inbox")
+            await scene(18, "white", ["Other", "Delta 1", "Neutral", "Delta 2"])
+            await send(ws, "input.text.append", text="Dismiss all Delta notifications")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["line"] == "press #4" and first["element"]["table"] == "t18"
+            await ack(ws, first)
+            await asyncio.sleep(.05)
+            remaining = ["Delta 1", "Other", "Delta 2" if wrong_change else "Neutral"]
+            await scene(19, "blue", remaining)
+            # Publish the settled layout after the initial animated change.
+            await asyncio.sleep(.6)
+            await scene(20, "blue", remaining)
+            if wrong_change:
+                await until(ws, "task.updated", state="stopped")
+                assert len(s.acted) == 1
+                return
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["line"] == "press #1" and second["element"]["table"] == "t20"
+            await ack(ws, second)
+            await asyncio.sleep(.05)
+            await scene(21, "red", ["Other", "Neutral"])
+            await until(ws, "task.updated", state="done")
+            assert len(s.acted) == 2
+            assert model.calls[0]["images"] == 1
+
+    asyncio.run(run())

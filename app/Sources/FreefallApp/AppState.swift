@@ -169,6 +169,14 @@ final class AppState: ObservableObject {
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
     @Published var letModelSeeFreefall: Bool { didSet { defaults.set(letModelSeeFreefall, forKey: "seeFreefall") } }
+    /// On-device text recognition adds visible labels when an app exposes few
+    /// accessibility controls. Off: only the Accessibility tree is listed.
+    @Published var textRecognitionEnabled: Bool {
+        didSet {
+            defaults.set(textRecognitionEnabled, forKey: "textRecognition")
+            captureChanged(oldValue != textRecognitionEnabled)
+        }
+    }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
@@ -246,7 +254,7 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    let defaults = UserDefaults.standard
+    let defaults: UserDefaults
     let overlay = OverlayController()
     let brain = BrainProcess()
     var pendingText: [String] = []
@@ -257,8 +265,9 @@ final class AppState: ObservableObject {
     /// The brain session task and command ids belong to (set on connect).
     var brainSession: String?
 
-    init() {
-        let d = UserDefaults.standard
+    init(store: UserDefaults = .standard) {
+        defaults = store
+        let d = store
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         compatibleURL = d.string(forKey: "compatibleURL") ?? ""
         if d.string(forKey: "provider") == "LiteLLM" {
@@ -288,6 +297,7 @@ final class AppState: ObservableObject {
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeFreefall = d.bool(forKey: "seeFreefall")
+        textRecognitionEnabled = d.object(forKey: "textRecognition") as? Bool ?? true
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
@@ -526,6 +536,7 @@ final class AppState: ObservableObject {
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.includeOwnWindows = letModelSeeFreefall
+        cfg.textRecognitionEnabled = textRecognitionEnabled
         overlay.setVisibleToCapture(letModelSeeFreefall)
         cfg.speakLive = true
         cfg.speech = speechSettings

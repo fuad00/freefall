@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// A display in Quartz global points: origin at the main display's top-left,
@@ -68,5 +69,12 @@ public struct Mapping: Equatable, Sendable {
 
     public func scaleDelta(_ dx: Double, _ dy: Double) -> (Double, Double) {
         (dx * display.widthPt / Double(shotW), dy * display.heightPt / Double(shotH))
+    }
+
+    /// A frame-pixel box in Quartz global points (the display's own scale).
+    public func globalRect(x: Int, y: Int, w: Int, h: Int) -> CGRect {
+        let sx = display.widthPt / Double(shotW), sy = display.heightPt / Double(shotH)
+        return CGRect(x: display.x + Double(x) * sx, y: display.y + Double(y) * sy,
+                      width: Double(w) * sx, height: Double(h) * sy)
     }
 }

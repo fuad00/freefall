@@ -55,6 +55,9 @@ on one side and not here fails the tests.
   only what no other window covers. Secure text fields and everything under them are never read or
   listed. In Private mode another app's name never goes to the brain
   (`client.state.frontmost_app` is the target's name or null).
+- On-device text recognition adds `source: "text"` rows when the active app
+  exposes fewer than ten controls. Rows intersecting secure fields are omitted.
+  Text rows support pointing and pressing, not text entry or focus.
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
 - Drawings never post input and are never drawn over a password field.

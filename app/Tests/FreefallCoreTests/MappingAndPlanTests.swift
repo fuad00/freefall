@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import FreefallCore
 
@@ -34,6 +35,19 @@ import Testing
         #expect(m.toShot(10, 10) == nil)  // that point is on the main display
         #expect(left.contains(-5, 0))
         #expect(!left.contains(5, 0))
+    }
+
+    @Test func globalRectUsesTheDisplaysOwnScale() {
+        // Retina main display downscaled to 1280 px: a 100 px box is 118.1 x 118.1 pt.
+        let m = Mapping(shotW: 1280, shotH: 831, display: main)
+        let r = m.globalRect(x: 100, y: 200, w: 100, h: 50)
+        #expect(abs(r.minX - 118.125) < 0.01 && abs(r.minY - 236.34) < 0.05)
+        #expect(abs(r.width - 118.125) < 0.01 && abs(r.height - 59.09) < 0.05)
+        // Secondary non-Retina display with a negative origin at 1:1 pixels.
+        let left = DisplayGeometry(id: 2, x: -1920, y: -200, widthPt: 1920, heightPt: 1080, scale: 1)
+        let m2 = Mapping(shotW: 1920, shotH: 1080, display: left)
+        let r2 = m2.globalRect(x: 10, y: 20, w: 30, h: 40)
+        #expect(r2 == CGRect(x: -1910, y: -180, width: 30, height: 40))
     }
 
     @Test func planClickAndDouble() throws {

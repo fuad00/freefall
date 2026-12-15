@@ -112,6 +112,16 @@ def test_bad_frames_are_rejected():
         )
     )
     assert errors({"type": "unknown.event", "data": {}})
+    # Text-recognition rows carry source "text"; unknown sources are rejected.
+    text_row = {"n": 1, "role": "text", "label": "Export", "x": 0, "y": 0, "w": 10, "h": 5, "source": "text"}
+    assert not errors(
+        envelope("ax.elements", {"table": "t", "frame_seq": 1, "frame": [10, 10], "elements": [text_row]})
+    )
+    assert errors(
+        envelope(
+            "ax.elements", {"table": "t", "frame_seq": 1, "frame": [10, 10], "elements": [dict(text_row, source="ocr")]}
+        )
+    )
 
 
 def test_media_header_and_modes_match_the_brain():

@@ -1,8 +1,31 @@
 import AppKit
 import FreefallCore
 
+/// A recognized-text row: a box in frame pixels. There is no AX handle to
+/// re-read; the box is clicked directly.
+public struct TextTarget: Equatable, Sendable {
+    public var x: Int
+    public var y: Int
+    public var w: Int
+    public var h: Int
+    public init(x: Int, y: Int, w: Int, h: Int) {
+        self.x = x
+        self.y = y
+        self.w = w
+        self.h = h
+    }
+}
+
+public enum ElementTarget {
+    case ax(AXNode)
+    case text(TextTarget)
+}
+
 /// Reads the target app's element table (`ax.elements`) with the same walk
 /// `ax.query` uses (`AXSearch`), and re-reads one element before acting.
+/// When the app exposes few AX elements, on-device text recognition adds
+/// `source: "text"` rows from the same frame; boxes overlapping a secure
+/// field are dropped.
 ///
 /// Privacy: in Private mode only the app the capture is bound to (pid plus
 /// start time) is read. On the whole screen without a target app it is the app
@@ -14,6 +37,8 @@ import FreefallCore
 public enum ElementReader {
     /// Roles the model acts on directly (listed first).
     static let actionable: Set<String> = AXNode.textRoles.union(AXNode.pressRoles).union(["AXCell", "AXRow"])
+    /// Recognize frame text only when AX exposes fewer elements than this.
+    public static let textThreshold = 10
 
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
         let role = n.role
@@ -28,30 +53,67 @@ public enum ElementReader {
     /// target) drops what another window covers; `budget` caps the walk in
     /// seconds and marks a table it cut short as truncated. `dock` goes last
     /// and always fits: the app's elements get the rest of `limit`.
-    public static func table(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit,
+    public static func table(of app: NSRunningApplication?, mapping: Mapping?, jpeg: Data? = nil, recognizer: TextRecognizing? = nil, limit: Int = ElementOrdering.defaultLimit,
                              stack: [StackedWindow]? = nil, budget: Double? = nil,
                              dock: [ElementEntry<AXNode>] = [])
-        -> (entries: [ElementEntry<AXNode>], truncated: Bool)
+        -> (entries: [ElementEntry<ElementTarget>], truncated: Bool, textMs: Double?)
     {
-        let (entries, truncated, _) = readTable(of: app, mapping: mapping, limit: limit, stack: stack, budget: budget, dock: dock)
-        return (entries, truncated)
+        let (entries, truncated, ms, _) = readTable(of: app, mapping: mapping, jpeg: jpeg, recognizer: recognizer, limit: limit, stack: stack, budget: budget, dock: dock)
+        return (entries, truncated, ms)
     }
 
     /// The table plus the pixel rects of secure text fields in the frame, so
     /// Set-of-Mark tags can be kept off password fields.
-    public static func readTable(of app: NSRunningApplication?, mapping: Mapping?, limit: Int = ElementOrdering.defaultLimit,
+    public static func readTable(of app: NSRunningApplication?, mapping: Mapping?, jpeg: Data? = nil, recognizer: TextRecognizing? = nil, limit: Int = ElementOrdering.defaultLimit,
                                  stack: [StackedWindow]? = nil, budget: Double? = nil, dock: [ElementEntry<AXNode>] = [])
-        -> (entries: [ElementEntry<AXNode>], truncated: Bool, secureRects: [CGRect])
+        -> (entries: [ElementEntry<ElementTarget>], truncated: Bool, textMs: Double?, secureRects: [CGRect])
     {
         let deadline = budget.map { Date().addingTimeInterval($0) }
         let visible = stack.map { s in { (x: Double, y: Double) in CaptureSource.showsTarget(x, y, stack: s) } }
         let (_, found, secureRects) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000, visible: visible, deadline: deadline)
         let late = deadline.map { Date() >= $0 } ?? false
-        let entries: [ElementEntry<AXNode>] = found.compactMap { node, info in
+        var entries: [ElementEntry<ElementTarget>] = found.compactMap { node, info in
             guard let snap = snapshot(node) else { return nil }
-            return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: node)
+            return ElementEntry(info: info, actionable: actionable.contains(info.role), snapshot: snap, ref: .ax(node))
         }
-        let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit, last: dock)
-        return (numbered, cut || late || found.count >= limit * 3, secureRects)
+        var textMs: Double?
+        if !late, entries.count < textThreshold, let m = mapping, let jpeg, let recognizer, let pid = app?.processIdentifier {
+            let t0 = Date()
+            let foundText = recognizer.recognize(jpeg: jpeg, width: m.shotW, height: m.shotH)
+            textMs = Date().timeIntervalSince(t0) * 1000
+            let secure = secureRects.map { m.globalRect(x: Int($0.minX), y: Int($0.minY), w: Int(ceil($0.width)), h: Int(ceil($0.height))) }
+            entries += textEntries(foundText, mapping: m, pid: pid, secureRects: secure).filter { row in
+                guard let c = row.snapshot.center else { return false }
+                return visible?(c.x, c.y) ?? true
+            }
+        }
+        let icons = dock.map { ElementEntry(info: $0.info, actionable: $0.actionable, snapshot: $0.snapshot, ref: ElementTarget.ax($0.ref)) }
+        let (numbered, cut) = ElementOrdering.numbered(entries, limit: limit, last: icons)
+        return (numbered, cut || late || found.count >= limit * 3, textMs, secureRects)
+    }
+
+    /// Turn recognized lines into table rows: clamp boxes to the frame, map
+    /// them to global points, and drop any box intersecting a secure field.
+    public static func textEntries(_ found: [RecognizedText], mapping m: Mapping, pid: pid_t, secureRects: [CGRect],
+                                   limit: Int = TextRecognition.maxRows) -> [ElementEntry<ElementTarget>] {
+        var out: [ElementEntry<ElementTarget>] = []
+        for row in TextRecognition.rows(found, width: m.shotW, height: m.shotH, limit: limit) {
+            let x0 = max(0, Int(row.rect.minX.rounded(.down)))
+            let y0 = max(0, Int(row.rect.minY.rounded(.down)))
+            let x1 = min(m.shotW, Int(row.rect.maxX.rounded(.up)))
+            let y1 = min(m.shotH, Int(row.rect.maxY.rounded(.up)))
+            guard x1 > x0, y1 > y0 else { continue }
+            let w = x1 - x0, h = y1 - y0
+            let global = m.globalRect(x: x0, y: y0, w: w, h: h)
+            guard !secureRects.contains(where: { $0.intersects(global) }) else { continue }
+            let name = String(row.text.prefix(ElementContext.nameLimit))
+            let info = AXElementInfo(role: "text", label: name, x: x0, y: y0, w: w, h: h, source: "text")
+            let snap = ElementSnapshot(role: "text", name: name,
+                                       frame: [Double(global.minX), Double(global.minY), Double(global.width), Double(global.height)],
+                                       enabled: true, pid: pid)
+            out.append(ElementEntry(info: info, actionable: true, snapshot: snap,
+                                    ref: .text(TextTarget(x: x0, y: y0, w: w, h: h))))
+        }
+        return out
     }
 }
