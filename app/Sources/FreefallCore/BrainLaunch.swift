@@ -35,7 +35,7 @@ public enum BrainLaunch {
                  defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
                  defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
-        Provider(name: "LiteLLM", vendor: "openai-compatible", keyAccount: "OPENAI_COMPATIBLE_API_KEY",
+        Provider(name: "Custom", vendor: "openai-compatible", keyAccount: "OPENAI_COMPATIBLE_API_KEY",
                  defaultModel: "", keyHint: "Enter the vision model alias and API base URL including /v1."),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),

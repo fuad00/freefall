@@ -21,7 +21,7 @@ struct SettingsView: View {
     }
 
     @ObservedObject var state: AppState
-    @State var pane: Pane? = .general
+    @State var pane: Pane? = CommandLine.arguments.contains("--models") ? .models : .general
     @StateObject var mic = MicrophonePermission()
 
     var body: some View {
@@ -135,9 +135,8 @@ struct SettingsView: View {
             LabeledContent("Provider and model") {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
-                        state.provider = name
+                        state.selectProvider(name)
                         if let key = BrainLaunch.provider(named: name).keyAccount { keyAccount = key }
-                        state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
                     })) {
                         ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
@@ -146,15 +145,8 @@ struct SettingsView: View {
                         .onSubmit { state.brainSettingsChanged() }
                 }
             }
-            if state.provider == "LiteLLM" {
-                HStack {
-                    Text("Base URL").fixedSize()
-                    TextField("https://server/v1", text: $state.compatibleURL).labelsHidden()
-                        .textFieldStyle(.roundedBorder).onSubmit { state.brainSettingsChanged() }
-                    Button("Apply") { state.brainSettingsChanged() }
-                }
-                Text("Use a vision model alias. Save the optional key as OPENAI_COMPATIBLE_API_KEY.")
-                    .font(T.caption)
+            if state.provider == "Custom" {
+                CustomModelPicker(state: state)
             }
             ChatGPTPlanRow(state: state)
         }
@@ -180,7 +172,9 @@ struct SettingsView: View {
 
     var models: some View {
         Form {
-            brainSection
+            brainSection.onAppear {
+                if let account = BrainLaunch.provider(named: state.provider).keyAccount { keyAccount = account }
+            }
             Section(header: FormHeader("API keys")) {
                 Picker("Key", selection: $keyAccount) {
                     ForEach(BrainLaunch.keyAccounts, id: \.self) { Text($0).font(T.mono) }
@@ -197,13 +191,14 @@ struct SettingsView: View {
                         SecureField("Paste the key", text: $keyDraft.value)
                         Button("Save") {
                             if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
+                                if keyAccount == "OPENAI_COMPATIBLE_API_KEY" { state.catalogRevision = UUID() }
                                 state.brainSettingsChanged()
                             }
                         }.disabled(!keyDraft.canSave)
                     }
                 }
                 if keyDraft.saveFailed { Text("Could not save to Keychain. Try again.").foregroundStyle(.red) }
-                Text("Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
+                Text(state.provider == "Custom" ? "The Custom key is stored in Keychain and used for model discovery and requests to your server." : "Keys stay in your login Keychain. Freefall hands the selected model's key (and the OpenAI key, for voice) only to the brain it starts on this Mac, as that process's environment: never over the network, never to files or logs. Saving a key or changing the model restarts that brain. A brain you start yourself, or a remote one, uses its own environment.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }
@@ -285,9 +280,9 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                if state.provider == "LiteLLM" {
+                if state.provider == "Custom" {
                     LabeledContent("Распознавание") { Text("GigaAM-Dev · на Mac") }
-                    Text("Удерживайте ⌃Space и говорите. Отпустите, чтобы отправить текст в LiteLLM. Аудио остаётся на Mac.")
+                    Text("Удерживайте ⌃Space и говорите. Отпустите, чтобы отправить текст на сервер. Аудио остаётся на Mac.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 } else {
                     Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
@@ -299,7 +294,7 @@ struct SettingsView: View {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
-                .disabled(!state.voiceOn || state.provider == "LiteLLM")
+                .disabled(!state.voiceOn || state.provider == "Custom")
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")

@@ -192,8 +192,7 @@ struct OnboardingView: View {
     @ViewBuilder var modelPicker: some View {
         HStack(spacing: 8) {
             Picker("", selection: Binding(get: { chosen.name }, set: { name in
-                state.provider = name
-                state.model = BrainLaunch.provider(named: name).defaultModel
+                state.selectProvider(name)
                 keyDraft = KeychainDraft()
             })) {
                 ForEach(BrainLaunch.providers, id: \.name) { Text($0.name).tag($0.name) }
@@ -204,9 +203,8 @@ struct OnboardingView: View {
                 .accessibilityLabel("Model")
         }
         .padding(.bottom, 8)
-        if chosen.name == "LiteLLM" {
-            TextField("Base URL (https://server/v1)", text: $state.compatibleURL)
-                .textFieldStyle(.roundedBorder).padding(.bottom, 6)
+        if chosen.name == "Custom" {
+            CustomModelPicker(state: state, onboarding: true).padding(.bottom, 6)
         }
         if let account = chosen.keyAccount {
             HStack(spacing: 8) {
@@ -242,6 +240,7 @@ struct OnboardingView: View {
     func saveKey() {
         guard let account = chosen.keyAccount else { return }
         if keyDraft.save(using: { KeychainStore.save($0, account: account) }) {
+            if chosen.name == "Custom" { state.catalogRevision = UUID() }
             state.brainSettingsChanged()
         }
     }

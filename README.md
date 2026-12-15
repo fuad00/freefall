@@ -6,6 +6,22 @@
   </picture>
 </h1>
 
+### Custom servers and Russian dictation on macOS
+
+This fork adds **Custom** under **Settings → Models**. It uses an OpenAI-compatible Chat Completions server with image support. To build on Apple Silicon with CMake and Xcode Command Line Tools installed, run
+
+```sh
+scripts/install-gigaam-dev.sh
+make app-stable
+open app/build/Freefall.app --args --models
+```
+
+Enter the API base URL including `/v1`, click **Apply**, and save the optional server key as `OPENAI_COMPATIBLE_API_KEY` in Keychain. Opening Models, applying the URL or saving the key fetches `GET /models` relative to that base URL. **Refresh** reloads it. Freefall keeps your selected ID. If the field is blank it fills in the first ID returned. Check that the model accepts images before sending a task. You can also type an ID and press Return if the catalog is unavailable.
+
+Hold **Control + Space** to dictate in Russian. The installer builds [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp) and verifies the downloaded [GigaAM-Dev weights](https://huggingface.co/alesha-pro/GigaAM-Dev-GGUF) under Application Support. The Mac app starts its local brain with offline transcription and safety checks. Audio stays on the Mac. Task text and shared screen content go to your configured server. Choose a Russian macOS voice in **Settings → Voice**. Custom uses push-to-talk and system voices only. A separately managed brain needs its own configuration.
+
+
+
 <p align="center">
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>

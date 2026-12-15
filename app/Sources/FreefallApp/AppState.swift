@@ -114,13 +114,25 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    @Published var catalogRevision = UUID()
     @Published var compatibleURL: String {
         didSet {
             if let url = BrainLaunch.compatibleURL(compatibleURL) { defaults.set(url, forKey: "compatibleURL") }
         }
     }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
-    @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
+    @Published var model: String {
+        didSet {
+            defaults.set(model, forKey: "model")
+            if provider == "Custom" { defaults.set(model, forKey: "customModel") }
+        }
+    }
+
+    func selectProvider(_ name: String) {
+        if provider == "Custom" { defaults.set(model, forKey: "customModel") }
+        provider = name
+        model = name == "Custom" ? (defaults.string(forKey: "customModel") ?? "") : BrainLaunch.provider(named: name).defaultModel
+    }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: Freefall never asks. Sent to the brain in session.create.
@@ -171,7 +183,7 @@ final class AppState: ObservableObject {
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: provider == "LiteLLM" ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: provider == "Custom" ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -213,6 +225,13 @@ final class AppState: ObservableObject {
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
         compatibleURL = d.string(forKey: "compatibleURL") ?? ""
+        if d.string(forKey: "provider") == "LiteLLM" {
+            d.set("Custom", forKey: "provider")
+            if let names = d.stringArray(forKey: "disclosureRecipients"),
+               let host = URL(string: d.string(forKey: "compatibleURL") ?? "")?.host {
+                d.set(names.map { $0 == "LiteLLM" ? host : $0 }, forKey: "disclosureRecipients")
+            }
+        }
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
@@ -254,8 +273,9 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && provider != "LiteLLM" ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: provider != "LiteLLM" && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+        if provider == "Custom" { return [URL(string: compatibleURL)?.host ?? "Custom"] }
+        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && provider != "Custom" ? LiveProviders.forApp(liveProvider) : nil,
+                              openAIKey: provider != "Custom" && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -380,10 +400,10 @@ final class AppState: ObservableObject {
             return
         }
         var endpoint: String?
-        if provider == "LiteLLM" {
+        if provider == "Custom" {
             guard let valid = BrainLaunch.compatibleURL(compatibleURL),
                   !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                let why = "Enter a LiteLLM model and HTTPS base URL in Settings > Models."
+                let why = "Enter a custom model and HTTPS base URL in Settings > Models."
                 status = .unreachable(why)
                 brainNote = why
                 failPending(why)
@@ -413,9 +433,20 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        if provider == "LiteLLM" { setLive(false) }
+        if provider == "Custom" {
+            setLive(false)
+            if model.isEmpty || BrainLaunch.compatibleURL(compatibleURL) == nil {
+                connectionAttempt = UUID()
+                session?.close()
+                session = nil
+                status = .unreachable("Choose a model and base URL.")
+                brainNote = nil
+                return
+            }
+        }
         guard brain.running else {
-            if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
+            if session != nil { connect() }
+            else if case .unreachable = status, onboarded { connect() }
             return
         }
         DispatchQueue.global().async { [self] in
@@ -558,7 +589,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on && provider == "LiteLLM" { return }
+        if on && provider == "Custom" { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it

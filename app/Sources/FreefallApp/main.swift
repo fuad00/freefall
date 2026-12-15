@@ -77,7 +77,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = Hotkey(keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey),
                         down: { [weak self] in self?.state.startListening() },
                         up: { [weak self] in self?.state.stopListening() })
-        if !state.onboarded { show("onboarding") } else { state.connect() }
+        if !state.onboarded { show("onboarding") } else {
+            state.connect()
+            if CommandLine.arguments.contains("--models") { show("settings") }
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {
