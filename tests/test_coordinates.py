@@ -179,6 +179,23 @@ def test_provider_conventions():
         coordinate_space(gem, "percent")
 
 
+@pytest.mark.parametrize(
+    "spec,space",
+    [
+        ("ollama:qwen3-vl:4b-instruct", NORM1000),
+        ("lmstudio:Qwen/Qwen3-VL-8B-Instruct-GGUF", NORM1000),
+        ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
+        ("ollama:qwen2.5vl:7b", PIXELS),
+        ("ollama:qwen3:4b", PIXELS),
+        ("vllm:Qwen3-VL/custom-pixel-model", PIXELS),
+    ],
+)
+def test_qwen_coordinate_space_follows_the_model(spec, space):
+    provider = get_provider(spec, Config())
+    assert coordinate_space(provider, "auto") == space
+    assert coordinate_space(provider, "pixels") == PIXELS
+
+
 def test_prompt_names_the_grid_only_for_grid_models():
     assert "0-1000 grid" in system_prompt(NORM1000)
     assert "pixels in the attached screenshot" in system_prompt(PIXELS)

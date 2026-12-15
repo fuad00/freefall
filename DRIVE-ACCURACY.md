@@ -48,3 +48,18 @@ two interleaved target pages. Start with a control selected. Compare both
 membership and order before and after, count confirmation requests, and
 require a completed task. Reset to a fresh profile for every run. A success
 on this layout does not establish performance for other layouts.
+
+## Switching between the local and server models
+
+Use Settings → Models → Local for Ollama. Start Ollama and pull a vision
+model, such as `ollama pull qwen3-vl:4b-instruct` or `ollama pull qwen3-vl:8b-instruct`.
+Use explicit Instruct tags. Thinking variants can exhaust the short action
+review budget before returning an answer even when thinking is disabled.
+Refresh the list after installing a model. You can also type its ID and
+press Return. The default Ollama endpoint is `http://localhost:11434/v1`.
+Qwen3-VL coordinates are interpreted on a 0–1000 grid.
+
+Choose Custom to restore the previous server URL and model. The two
+providers remember their last models separately. Both use local GigaAM
+speech recognition, the local decider and the installed Deixis pointer.
+The Local picker and planner do not use the saved Custom API key.

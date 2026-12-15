@@ -371,3 +371,13 @@ def test_anthropic_rejects_stream_without_message_stop(mock, monkeypatch):
     with pytest.raises(ProviderError, match="ended before message_stop"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+@pytest.mark.parametrize("size", ["4b", "8b", "4b-instruct", "8b-instruct"])
+def test_ollama_local_vision_does_not_inherit_server_credentials(size, monkeypatch):
+    monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "test-server-only")
+    provider = get_provider(f"ollama:qwen3-vl:{size}", Config())
+    assert "authorization" not in provider.headers()
+    assert provider.coordinate_space == "norm1000"
+    assert provider.payload(MSGS, [FRAME], 12)["reasoning_effort"] == "none"
+    assert get_provider("openai-compatible:server", Config()).headers()["authorization"] == "Bearer test-server-only"

@@ -153,7 +153,7 @@ struct PopoverView: View {
 
     var mode: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if state.provider == "Custom" { HandsFreeToggle(state: state).padding(.bottom, 3) }
+            if state.usesLocalVoice { HandsFreeToggle(state: state).padding(.bottom, 3) }
             else { liveToggle.padding(.bottom, 3) }
             if !state.driveConsent {
                 Button("Enable Drive in Settings", action: openSettings).buttonStyle(LinkButton())

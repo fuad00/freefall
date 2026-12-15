@@ -58,8 +58,6 @@ class OpenAICompatibleProvider:
         self._key = api_key
         self.base_url = base_url
         self.timing = StreamTiming()
-        # One endpoint, many vendors' models: Gemini models (e.g. OpenRouter's
-        # google/gemini-*) point on a 0-1000 grid, the rest in pixels.
         self.coordinate_space = model_space(model)
 
     def headers(self) -> dict[str, str]:
@@ -122,7 +120,7 @@ def is_ollama(vendor: str, base_url: str) -> bool:
 
 
 def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompatibleProvider:
-    key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
+    key_vendor = vendor if vendor == "ollama" or vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
     return OpenAICompatibleProvider(model, config.api_key(key_vendor), base_url, vendor=vendor, think_off=think_off)

@@ -40,6 +40,21 @@ public enum ElementReader {
     /// Recognize frame text only when AX exposes fewer elements than this.
     public static let textThreshold = 10
 
+    /// A full-display overlay can receive clicks only on a small part of its
+    /// surface. Resolve that ambiguity with a system-wide hit test, never the
+    /// target app's own hit test (which also sees through other windows).
+    static func visibleAt(_ x: Double, _ y: Double, stack: [StackedWindow],
+                          display: DisplayGeometry?, target: pid_t?,
+                          hit: (CGPoint) -> pid_t?) -> Bool {
+        guard let front = stack.first(where: { $0.contains(x, y) }) else { return false }
+        if front.isTarget { return true }
+        guard let d = display, let pid = target, pid > 0, d.contains(x, y),
+              front.x <= d.x, front.y <= d.y,
+              front.x + front.w >= d.x + d.widthPt, front.y + front.h >= d.y + d.heightPt,
+              stack.contains(where: { $0.isTarget && $0.contains(x, y) }) else { return false }
+        return hit(CGPoint(x: x, y: y)) == pid
+    }
+
     public static func snapshot(_ n: AXNode) -> ElementSnapshot? {
         let role = n.role
         guard !role.isEmpty, let f = n.frame else { return nil }  // gone, or not on screen
@@ -69,7 +84,14 @@ public enum ElementReader {
         -> (entries: [ElementEntry<ElementTarget>], truncated: Bool, textMs: Double?, secureRects: [CGRect])
     {
         let deadline = budget.map { Date().addingTimeInterval($0) }
-        let visible = stack.map { s in { (x: Double, y: Double) in CaptureSource.showsTarget(x, y, stack: s) } }
+        let target = app?.processIdentifier
+        let visible = stack.map { s in
+            { (x: Double, y: Double) in
+                visibleAt(x, y, stack: s, display: mapping?.display, target: target) {
+                    AXNode.systemWide.element(at: $0)?.pid
+                }
+            }
+        }
         let (_, found, secureRects) = AXSearch.collect(of: app, mapping: mapping, limit: limit * 3, maxNodes: 4000, visible: visible, deadline: deadline)
         let late = deadline.map { Date() >= $0 } ?? false
         var entries: [ElementEntry<ElementTarget>] = found.compactMap { node, info in

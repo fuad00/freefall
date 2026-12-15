@@ -17,7 +17,7 @@ struct HandsFreeToggle: View {
             VStack(alignment: .leading, spacing: 3) {
                 Label(title, systemImage: state.handsFree ? "mic.fill" : "mic")
                     .font(T.label)
-                Text(state.handsFreeNote ?? "После паузы любая фраза рядом станет командой. Текст получит ваш сервер.")
+                Text(state.handsFreeNote ?? "После паузы любая фраза рядом станет командой. Текст получит выбранная модель.")
                     .font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -67,7 +67,7 @@ extension AppState {
     }
 
     func pauseForReconnect() {
-        let eligible = provider == "Custom" && autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil
+        let eligible = usesLocalVoice && autoStartBrain && BrainLaunch.localEndpoint(brainURL) != nil
         transitionVoice(to: handsFreeState.reconnecting(eligible: eligible))
         if handsFreeState.awaitingConnection { handsFreeNote = "После подключения микрофон включится автоматически." }
     }
@@ -80,8 +80,8 @@ extension AppState {
         }
         guard !handsFree, !handsFreePending else { return }
         guard canDrive else { handsFreeNote = "Разрешите Drive в Settings → Safety."; return }
-        guard provider == "Custom", autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
-            handsFreeNote = "В Models выберите Custom и включите автозапуск локального Brain."
+        guard usesLocalVoice, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else {
+            handsFreeNote = "В Models выберите Local или Custom и включите автозапуск локального Brain."
             return
         }
         guard !live, !listening else {
@@ -107,7 +107,7 @@ extension AppState {
     /// One attempt only. An external brain must never receive continuous microphone audio.
     func beginHandsFree() {
         handsFreeNote = nil
-        guard canDrive, status == .connected, provider == "Custom", disclosureAccepted, !live, !listening,
+        guard canDrive, status == .connected, usesLocalVoice, disclosureAccepted, !live, !listening,
               autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil,
               localVoiceSession, brain.running, brain.spec == providerSpec, session?.stopped == false else {
             handsFreeNote = "Нужен Brain, запущенный самим Freefall. Проверьте адрес и порт в Models."
@@ -165,7 +165,7 @@ extension AppState {
     }
 
     private func receiveHandsFree(_ chunk: Data) {
-        guard localVoiceSession, provider == "Custom", disclosureAccepted else { setHandsFree(false); return }
+        guard localVoiceSession, usesLocalVoice, disclosureAccepted else { setHandsFree(false); return }
         guard brain.running, status == .connected, let session else { pauseForReconnect(); return }
         guard !session.stopped else { setHandsFree(false); return }
         // Suppress our own spoken replies, including their trailing room echo.

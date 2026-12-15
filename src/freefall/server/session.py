@@ -721,7 +721,7 @@ class Session:
         )
         b.cfg.review_actions = bool(
             planning and not self.local and self.mode == "drive"
-            and getattr(b.provider, "vendor", "") == "openai-compatible"
+            and getattr(b.provider, "vendor", "") in {"openai-compatible", "ollama"}
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)

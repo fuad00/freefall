@@ -18,6 +18,8 @@ import Testing
     }
 
     @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
+        #expect(BrainLaunch.brainKeyAccounts(provider: "Local", liveProvider: "gemini-live:x").isEmpty)
+        #expect(BrainLaunch.spec(provider: "Local", model: "") == "ollama:qwen3-vl:8b-instruct")
         #expect(BrainLaunch.brainKeyAccounts(provider: "Custom", liveProvider: "gemini-live:test")
             == ["OPENAI_COMPATIBLE_API_KEY"])
         #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")

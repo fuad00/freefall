@@ -250,3 +250,19 @@ private func waitUntil(_ timeout: Double = 2, _ cond: @escaping () -> Bool) asyn
         #expect(first.planned.contains { $0.kind == .mouseDown && $0.x == 140.5 && $0.y == 110.5 })
     }
 }
+
+@Test func fullDisplayOverlayRequiresPositiveSystemHit() {
+    let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 600, heightPt: 400, scale: 2)
+    let app = StackedWindow(x: 10, y: 20, w: 550, h: 360, isTarget: true)
+    let overlay = StackedWindow(x: 0, y: 0, w: 600, h: 400, isTarget: false)
+    let banner = StackedWindow(x: 0, y: 0, w: 420, h: 90, isTarget: false)
+    func visible(_ windows: [StackedWindow], _ pid: pid_t?) -> Bool {
+        ElementReader.visibleAt(30, 40, stack: windows, display: display, target: 7) { _ in pid }
+    }
+    #expect(visible([app], nil))
+    #expect(visible([overlay, app], 7))
+    #expect(!visible([overlay, app], nil))
+    #expect(!visible([overlay, app], 8))
+    #expect(!visible([banner, app], 7))
+    #expect(!visible([overlay], 7))
+}

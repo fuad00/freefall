@@ -545,7 +545,7 @@ def parse_line(
 # --------------------------------------------------------------- coordinates
 # How a model writes X and Y. "pixels": screenshot pixels (the grammar's
 # native space). "norm1000": a 0-1000 grid over the screenshot, x then y,
-# which Gemini models use whatever the prompt says. Lines in "norm1000" are
+# used by Gemini and Qwen3-VL. Lines in "norm1000" are
 # validated on the grid, then converted to the frame's pixels (the whole
 # display or the app crop, whichever the frame is) and rewritten, so the
 # safety gate, the logs and the client only ever see pixels.
@@ -696,4 +696,9 @@ def coordinate_space(provider, override: str | None = None) -> str:
 
 def model_space(model: str) -> str:
     """Convention by model id, for adapters that serve many vendors' models."""
-    return NORM1000 if "gemini" in model.lower() else PIXELS
+    model = model.lower()
+    # Qwen3-VL uses relative coordinates. Qwen2.5-VL uses pixels.
+    name = model.rsplit("/", 1)[-1]
+    if re.match(r"qwen3-vl(?:$|[:-])", name):
+        return NORM1000
+    return NORM1000 if "gemini" in model else PIXELS

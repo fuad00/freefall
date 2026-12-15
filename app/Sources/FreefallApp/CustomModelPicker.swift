@@ -89,3 +89,39 @@ struct CustomModelPicker: View {
         }
     }
 }
+
+/// Discover installed models without reading or forwarding the Custom API key.
+struct OllamaModelPicker: View {
+    @ObservedObject var state: AppState
+    @State private var models: [String] = []
+    @State private var status = "Loading…"
+    @State private var revision = UUID()
+
+    var body: some View {
+        LabeledContent("Ollama") {
+            HStack {
+                Menu(models.isEmpty ? status : state.model) {
+                    ForEach(models, id: \.self) { id in
+                        Button(id) {
+                            guard state.provider == "Local", state.model != id else { return }
+                            state.model = id
+                            state.brainSettingsChanged()
+                        }
+                    }
+                }.disabled(models.isEmpty)
+                Button("Refresh") { revision = UUID() }
+            }
+        }
+        .task(id: revision) {
+            let base = state.localBaseURL ?? "http://localhost:11434/v1"
+            guard let request = CustomModels.request(base: base, key: nil) else {
+                status = "Check Ollama URL"
+                return
+            }
+            let ids = try? await CustomModels.fetch(request)
+            guard !Task.isCancelled else { return }
+            models = ids ?? []
+            status = ids == nil ? "Ollama unavailable" : "No models installed"
+        }
+    }
+}

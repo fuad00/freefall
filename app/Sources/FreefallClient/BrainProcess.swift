@@ -114,7 +114,7 @@ public final class BrainProcess {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         var arguments = cmd.arguments
-        if providerSpec.hasPrefix("openai-compatible:") {
+        if providerSpec.hasPrefix("openai-compatible:") || providerSpec.hasPrefix("ollama:") {
             let fm = FileManager.default
             let dir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Freefall/Deixis")
             let hasPair = ["4B", "0.8B"].contains { size in

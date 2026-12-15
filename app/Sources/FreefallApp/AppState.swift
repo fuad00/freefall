@@ -134,13 +134,22 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(model, forKey: "model")
             if provider == "Custom" { defaults.set(model, forKey: "customModel") }
+            if provider == "Local" { defaults.set(model, forKey: "ollamaModel") }
         }
     }
 
+    var usesLocalVoice: Bool { provider == "Local" || provider == "Custom" }
+
     func selectProvider(_ name: String) {
+        if provider == "Local" { defaults.set(model, forKey: "ollamaModel") }
         if provider == "Custom" { defaults.set(model, forKey: "customModel") }
         provider = name
-        model = name == "Custom" ? (defaults.string(forKey: "customModel") ?? "") : BrainLaunch.provider(named: name).defaultModel
+        let fallback = BrainLaunch.provider(named: name).defaultModel
+        switch name {
+        case "Local": model = defaults.string(forKey: "ollamaModel") ?? fallback
+        case "Custom": model = defaults.string(forKey: "customModel") ?? fallback
+        default: model = fallback
+        }
     }
     @Published var driveConsent: Bool {
         didSet {
@@ -218,7 +227,7 @@ final class AppState: ObservableObject {
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: provider == "Custom" ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: usesLocalVoice ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -331,8 +340,8 @@ final class AppState: ObservableObject {
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
         if provider == "Custom" { return [URL(string: compatibleURL)?.host ?? "Custom"] }
-        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && provider != "Custom" ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: provider != "Custom" && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && !usesLocalVoice ? LiveProviders.forApp(liveProvider) : nil,
+                              openAIKey: !usesLocalVoice && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -499,8 +508,8 @@ final class AppState: ObservableObject {
     func brainSettingsChanged() {
         guard canDrive else { disableDrive(); return }
         pauseForReconnect()
+        if usesLocalVoice { setLive(false) }
         if provider == "Custom" {
-            setLive(false)
             if model.isEmpty || BrainLaunch.compatibleURL(compatibleURL) == nil {
                 connectionAttempt = UUID()
                 session?.close()
@@ -623,7 +632,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on && (!canDrive || provider == "Custom") { return }
+        if on && (!canDrive || usesLocalVoice) { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it

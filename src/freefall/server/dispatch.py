@@ -737,7 +737,7 @@ class SessionBrain(Brain):
     async def _verify_done(self, summary):
         verdict = await super()._verify_done(summary)
         if (verdict != 0.5 or getattr(self.decider, "name", "") != "local"
-                or getattr(self.provider, "vendor", "") != "openai-compatible"
+                or getattr(self.provider, "vendor", "") not in {"openai-compatible", "ollama"}
                 or self._initial_view is None or self._last_dispatch_t is None
                 or self.killswitch.stopped or self.interrupted.is_set()):
             return verdict

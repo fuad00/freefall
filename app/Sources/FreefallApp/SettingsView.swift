@@ -162,6 +162,8 @@ struct SettingsView: View {
             }
             if state.provider == "Custom" {
                 CustomModelPicker(state: state)
+            } else if state.provider == "Local" {
+                OllamaModelPicker(state: state)
             }
             ChatGPTPlanRow(state: state)
         }
@@ -297,10 +299,10 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                if state.provider == "Custom" {
+                if state.usesLocalVoice {
                     HandsFreeToggle(state: state)
                     LabeledContent("Распознавание") { Text("GigaAM-Dev · на Mac") }
-                    Text("Удерживайте ⌃Space и говорите. Отпустите, чтобы отправить текст на сервер. Аудио остаётся на Mac.")
+                    Text("Удерживайте ⌃Space и говорите. Отпустите, чтобы передать текст выбранной модели. Аудио остаётся на Mac.")
                         .font(T.callout).foregroundStyle(P.ink2)
                 } else {
                     Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
@@ -312,7 +314,7 @@ struct SettingsView: View {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
-                .disabled(!state.voiceOn || state.provider == "Custom")
+                .disabled(!state.voiceOn || state.usesLocalVoice)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")

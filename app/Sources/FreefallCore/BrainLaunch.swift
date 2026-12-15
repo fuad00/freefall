@@ -51,7 +51,7 @@ public enum BrainLaunch {
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
-                 defaultModel: "qwen2.5vl:7b", keyHint: "Runs on this Mac with Ollama, no key needed"),
+                 defaultModel: "qwen3-vl:8b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
         Provider(name: "Custom", vendor: "openai-compatible", keyAccount: "OPENAI_COMPATIBLE_API_KEY",
                  defaultModel: "", keyHint: "Enter the vision model alias and API base URL including /v1."),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
@@ -69,6 +69,7 @@ public enum BrainLaunch {
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+        if provider(named: name).vendor == "ollama" { return [] }
         if provider(named: name).vendor == "openai-compatible" { return ["OPENAI_COMPATIBLE_API_KEY"] }
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
@@ -269,7 +270,7 @@ public enum BrainLaunch {
                                host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
                                exists: (String) -> Bool) throws -> Command {
         var serve = ["-m", "freefall.cli", "serve", "--host", host, "--port", String(port), "--provider", providerSpec]
-        if providerSpec.hasPrefix("openai-compatible:") {
+        if providerSpec.hasPrefix("openai-compatible:") || providerSpec.hasPrefix("ollama:") {
             serve += ["--decider", "local", "--stt", "gigaam:dev"]
         }
         serve += extraArguments
