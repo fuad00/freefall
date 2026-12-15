@@ -6,7 +6,7 @@ import FreefallCore
 import SwiftUI
 import Security
 
-// Freefall: menu-bar app. The Drop lives on screen; this shell is the quiet
+// Freefall: Dock and menu-bar app. The Drop lives on screen; this shell is the quiet
 // utility around it (popover, onboarding, settings, history).
 //
 //   Freefall.app                      normal launch
@@ -22,13 +22,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var hotkey: Hotkey?
     private var indicatorObserver: AnyCancellable?
 
-    /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
-    /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
-    /// nothing sends them to the focused field, so a key could not be pasted.
+    // The floating overlay can be visible even when all normal windows are closed.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        openSettings()
+        return false
+    }
+
+    @objc private func openSettings() {
+        show(state.onboarded ? "settings" : "onboarding")
+    }
+
+    @objc private func openHistory() { show("history") }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: "").target = self
+        if state.onboarded {
+            menu.addItem(withTitle: "History", action: #selector(openHistory), keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
     func installMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Freefall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
@@ -43,6 +63,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowItem.submenu = window
+        main.addItem(windowItem)
         NSApp.mainMenu = main
     }
 
@@ -91,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         up: { [weak self] in self?.state.stopListening() })
         if !state.onboarded { show("onboarding") } else {
             state.connect()
-            if CommandLine.arguments.contains("--models") { show("settings") }
+            if !CommandLine.arguments.contains("--background") { show("settings") }
         }
     }
 
@@ -132,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func show(_ name: String) {
         popover.performClose(nil)
         if let w = windows[name] {
+            if w.isMiniaturized { w.deminiaturize(nil) }
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -258,6 +285,6 @@ if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
 } else {
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }
 }
