@@ -204,6 +204,8 @@ def wire(cfg, body, monkeypatch):
 
     planner = FakeProvider("scripted", SCRIPT)
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_a, **_k: planner)
+    # The scripted task succeeds. A local decider cannot tell from the blank fixture frame.
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", '{"step_done": 1.0}')
     buf = io.BytesIO()
     Image.new("RGB", (320, 200), "white").save(buf, "JPEG")
 
@@ -231,7 +233,7 @@ def wire(cfg, body, monkeypatch):
 
 
 def local(lang):
-    return Config(provider="fake:scripted", decider="local", stt="whisper-local", stt_language=lang, max_seconds=20)
+    return Config(provider="fake:scripted", decider="fake", stt="whisper-local", stt_language=lang, max_seconds=20)
 
 
 @pytest.mark.parametrize("lang", ["en", "fr", "ar"])
@@ -354,7 +356,7 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
         "freefall.audio.stt.client", lambda base_url="": httpx.AsyncClient(transport=httpx.MockTransport(handler))
     )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0000000000000000")
-    cfg = Config(provider="fake:scripted", decider="local", stt="openai:gpt-4o-mini-transcribe", stt_language="en")
+    cfg = Config(provider="fake:scripted", decider="fake", stt="openai:gpt-4o-mini-transcribe", stt_language="en")
     line, _ = voice_check(cfg)
     assert "sent to https://api.openai.com/v1" in line and posts == []
 

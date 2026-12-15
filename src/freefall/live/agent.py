@@ -595,7 +595,12 @@ class LiveAgent:
         p = answers[0].probability if answers else None
         if p is None:
             return {"ok": False, "error": "no answer"}
-        return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+        # The local decider returns even odds for screen questions it cannot judge.
+        if p == 0.5:
+            return {"ok": False, "error": "inconclusive screen check"}
+        # Keep the direction of a close call visible in the reported probability.
+        rounded = round(p, 2)
+        return {"ok": True, "answer": "yes" if p > 0.5 else "no", "probability": p if rounded == 0.5 else rounded}
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

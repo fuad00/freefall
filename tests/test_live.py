@@ -568,6 +568,42 @@ def test_scripted_models_need_dry_run_or_a_declared_target_app():
     assert out["live_act_no_target"][0].startswith("denied")
 
 
+def test_live_check_is_inconclusive_with_the_local_decider():
+    async def run():
+        s, _ = local_session()
+        try:
+            await s.live_start()
+            for question in ("Is the screen black?", "Is the screen white?"):
+                result = await s.live.tool_check(question)
+                assert not result["ok"] and "answer" not in result
+                assert "inconclusive" in result["error"]
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("p, answer", [(0.499, "no"), (0.5, None), (0.501, "yes")])
+def test_live_check_distinguishes_a_tie_from_a_rounded_score(p, answer):
+    from freefall.decide.fake import FakeDecider
+
+    async def run():
+        s, _ = local_session()
+        try:
+            await s.live_start()
+            s.live.decider = FakeDecider({"check": p})
+            return await s.live.tool_check("Is the dialog open?")
+        finally:
+            await s.close()
+
+    result = asyncio.run(run())
+    if answer is None:
+        assert not result["ok"] and "answer" not in result
+        assert "inconclusive" in result["error"]
+    else:
+        assert result == {"ok": True, "answer": answer, "probability": p}
+
+
 def test_grounder_follows_the_provider_coordinate_space():
     from freefall.live.resolve import ProviderGrounder
 
