@@ -101,6 +101,55 @@ def test_rejected_lines_feed_back_and_risky_commands_are_flagged():
     assert "risk" in decider.calls[0]["questions"]
 
 
+def test_rejected_target_skips_typing_return_and_done_until_a_new_plan():
+    for target in ("click 99999 1", "focus #42", 'type "cut off'):
+        for chunk in (3, 1000):  # across chunks and in a single chunk
+            scripts = [f'{target}\ntype "wrong field"\npress return\ndone "wrong"', 'done "corrected"\n']
+            brain, provider, backend, _ = make(scripts)
+            provider.chunk = chunk
+            result = asyncio.run(brain.run("fill the field"))
+            assert backend.posted == []
+            assert result.status == "done" and result.summary == "corrected"
+            assert result.turns == 2 and result.commands == 1
+            assert "rejected" in provider.calls[1]["messages"][1].content
+
+
+def test_rejection_preserves_earlier_actions_and_allows_release():
+    scripts = [
+        'hold shift\nclick 99999 1\npress return\nrelease shift\ndone "wrong"\nrelease all\n',
+        'type "corrected"\ndone "ok"\n',
+    ]
+    brain, provider, backend, _ = make(scripts, dry_run=False, app_response_timeout_s=0.01)
+    result = asyncio.run(brain.run("fill the field"))
+    assert result.summary == "ok" and result.turns == 2
+    assert [t.command for t in result.timings if t.turn == 1] == ["hold shift", "release shift"]
+    assert [(e.kind, e.key) for e in backend.posted] == [
+        ("key_down", "shift"),
+        ("key_up", "shift"),
+        ("unicode", None),
+    ]
+    assert backend.posted[-1].text == "corrected"
+    assert "Held modifiers: none" in provider.calls[1]["messages"][1].content
+
+
+def test_narration_before_a_rejected_target_is_not_a_finished_answer():
+    for guide in (False, True):
+        scripts = ['say "Looking now"\npoint 99999 1\n', 'say "Here it is"\npoint 5 5\ndone "found"\n']
+        brain, provider, *_ = make(scripts, guide=guide)
+        result = asyncio.run(brain.run("show me the field"))
+        assert result.status == "done" and result.summary == "found" and result.turns == 2
+        assert "rejected" in provider.calls[1]["messages"][1].content
+
+
+def test_valid_prefix_of_a_rejected_plan_still_counts_for_repeat_detection():
+    script = 'click 5 5\nclick 99999 1\ntype "wrong"\ndone "wrong"\n'
+    brain, _, backend, _ = make([script] * 5, dry_run=False, max_turns=5, app_response_timeout_s=0.01)
+    result = asyncio.run(brain.run("fill the field"))
+    assert result.status == "stuck" and result.turns == 3
+    assert len(clicks(backend)) == 2
+    assert not any(e.kind == "unicode" for e in backend.posted)
+
+
 def test_live_mode_denies_unconfirmed_risky_action():
     brain, provider, backend, _ = make(['type "delete everything"\ndone "x"\n'], decider=FakeDecider({"risk": 4}))
     brain.cfg.dry_run = False

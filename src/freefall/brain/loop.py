@@ -289,6 +289,7 @@ class Brain:
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
+        self._turn_rejected = False  # a line could not be parsed or validated
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
@@ -1096,8 +1097,16 @@ class Brain:
                     continue
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
-                    self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
+                    self.feedback.append(
+                        f"rejected {p.raw!r}: {p.reason}. Skipped the rest of the turn except releases."
+                    )
                     self._log("rejected", raw=p.raw, reason=p.reason)
+                    self._turn_rejected = True
+                    continue
+                # A failed click or focus would send later typing to the old
+                # field. Keep explicit releases for input already held.
+                if self._turn_rejected and p.verb != "release":
+                    done_queued = p.verb == "done"
                     continue
                 n_cmds += 1
                 t = ActionTiming(
@@ -1401,6 +1410,7 @@ class Brain:
                 early = asyncio.create_task(self._early_done())
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._turn_rejected = False
             self._turn_verbs = set()
             self._turn_actions, self._repeat_blocked = [], 0
             changes0 = getattr(self.ring, "changes", None)
@@ -1432,7 +1442,11 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
+            if self._turn_rejected:
+                # A valid prefix is no proof of completion. Still let the
+                # screen settle and check for repeated actions below.
+                self._turn_mutated = False
+            elif self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
                 # A turn whose lines were all refused gets another turn, with
@@ -1440,14 +1454,14 @@ class Brain:
                 result.status = "done"
                 result.summary = self._done_summary or " ".join(self.said[-2:]) or "answered"
                 break
-            if self._done_summary is None and self._asked():
+            elif self._done_summary is None and self._asked():
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break
-            if self._done_summary is not None:
+            elif self._done_summary is not None:
                 summary = self._done_summary
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
