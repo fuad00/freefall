@@ -318,3 +318,38 @@ def test_obsolete_proposal_replans_before_any_paid_review(monkeypatch):
         review_call.assert_not_awaited()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("line,decision,expected", [
+    ('open "Example Studio"', "ALLOW", "computer.commands"),
+    ('open "Example Studio"', "AMBIGUOUS", "stopped"),
+    ('open "Unrelated"', "ALLOW", "stopped"),
+    ('say "Открыть это приложение?"', "ALLOW", "stopped"),
+    ('done "Подтверждаете?"', "ALLOW", "stopped"),
+    ('say "Привет!"', "ALLOW", "say"),
+])
+def test_ask_off_has_no_destination_or_spoken_prompt(monkeypatch, line, decision, expected):
+    import json
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True, confirmations=False) as (ws, s):
+            setup_plan(monkeypatch, s, line + "\n", decision)
+            await send(ws, "client.state", frontmost_app="Finder")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Открой Studio")
+            async with asyncio.timeout(4):
+                while True:
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    assert kind != "confirm.request"
+                    if kind == "say":
+                        assert expected == kind and data["text"] == "Привет!"
+                        break
+                    if kind == "computer.commands":
+                        assert expected == kind and data["cmds"][0]["line"] == line
+                        break
+                    if kind == "task.updated" and data["state"] == "stopped":
+                        assert expected == "stopped"
+                        break
+            assert s.pending_clarification is None
+    asyncio.run(run())

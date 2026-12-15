@@ -65,12 +65,14 @@ async def review(provider, task, front, command, frame, recent, table=None):
     return answer if answer in {"ALLOW", "AMBIGUOUS", "WRONG", "UNRELATED"} else "UNKNOWN"
 
 
-def named_destination(task, name):
+def named_destination(task, name, *, allow_short=False):
     """Literal evidence for a planner-selected destination, independent of locale."""
     import re
 
     words = re.findall(r"\w+", task.casefold())
     parts = re.findall(r"\w+", name.casefold().removesuffix(".app"))
+    if allow_short and len(parts) > 1 and len(parts[-1]) >= 3 and parts[-1] in words:
+        return True
     return bool(parts and any(words[i:i+len(parts)] == parts for i in range(len(words))))
 
 

@@ -900,6 +900,15 @@ class Brain:
         except Exception:
             pass
 
+    def _stop_without_asking(self, timing, assessment=None):
+        """Leave no pending action for a subsequent utterance to approve."""
+        if assessment is not None:
+            assessment.cancel()
+        timing.extra.update(verdict="deny", error="uncertain_target")
+        self._finish_timing(timing)
+        self.killswitch.trigger("Цель неясна. Действие отменено." if self.cfg.russian_replies
+                                else "Unclear target. Action cancelled.")
+
     async def _ask_target(
         self,
         cmd: Command,
@@ -1089,6 +1098,10 @@ class Brain:
                 self._refused_turn = True
                 self._turn_mutated = False
             return
+        if (not self.gate.confirmations and not self.cfg.guide and cmd.verb in ("say", "done")
+                and re.search(r"[?？؟](?:\s|$)", cmd.args.get("text", ""))):
+            self._stop_without_asking(timing, assessment)
+            return
         if cmd.verb == "note":
             self.tasks.note(cmd.args["text"])
         elif cmd.verb == "task":
@@ -1127,11 +1140,14 @@ class Brain:
                 low = self.cfg.act_min_confidence > 0 and confidence < self.cfg.act_min_confidence
                 timing.extra["confidence"] = confidence
                 self._log("target_confidence", confidence=confidence, line=cmd.raw, candidate=label,
-                          source=source, asked=low)
+                          source=source, asked=low and self.gate.confirmations)
                 self.target_confidence = None
                 self.target_candidate = None
                 self.target_label = ""
                 self.target_source = ""
+                if low and not self.gate.confirmations:
+                    self._stop_without_asking(timing, assessment)
+                    return
                 if low:
                     await self._ask_target(cmd, timing, frame, assessment, confidence, candidate, label, source)
                     return
@@ -1246,12 +1262,15 @@ class Brain:
             confidence = max(0.0, min(1.0, float(confidence)))
             timing.extra["confidence"] = confidence
             self._log("target_confidence", confidence=confidence, line=cmd.raw, candidate=instruction,
-                      source="pointer", asked=self.cfg.act_min_confidence > 0 and confidence < self.cfg.act_min_confidence)
+                      source="pointer", asked=self.gate.confirmations and self.cfg.act_min_confidence > 0 and confidence < self.cfg.act_min_confidence)
             for t in self.timings:
                 if t is not timing and t.turn == timing.turn and t.index == timing.index and "confidence" not in t.extra:
                     t.extra["confidence"] = confidence
             low = self.cfg.act_min_confidence > 0 and confidence < self.cfg.act_min_confidence
             if low and not sub_any and result.lines:
+                if not self.gate.confirmations:
+                    self._stop_without_asking(timing)
+                    return
                 question = f"Этот элемент? Уверенность {round(confidence * 100)}%." if self.cfg.russian_replies else f"This one? I'm about {round(confidence * 100)}% sure."
                 candidate = None
                 for line in result.lines:
@@ -1512,17 +1531,25 @@ class Brain:
                 'instead of numeric click coordinates. Describe the target in English and keep the visible label verbatim. '
                 'Use one point command and wait for the next screenshot before deciding if the task is done.'
             )
+        if not self.gate.confirmations and not self.cfg.guide:
+            context += (
+                "\nConfirmations are off. Never ask the user for approval or clarification. "
+                "When blocked or unsure, stop and state the problem briefly without a question. "
+                "Do not guess or assume consent."
+            )
         if self.cfg.review_actions:
+            if self.gate.confirmations:
+                context += "\nAsk which application to use if ambiguous. Ask a question with say when blocked."
             context += (
                 "\nChoose one next step only. If there is no explicit request to act, respond with say only. "
                 "Do not assume an application when the task is ambiguous and the target is not visible. "
-                "Ask which application to use. Acknowledge uncertainty about prior activity if no history is available. "
+                "Acknowledge uncertainty about prior activity if no history is available. "
                 "Activating or selecting an item is not the same as performing an operation on it. Prefer its own action button. "
                 "If that button is missing from the list, use point on the visible control or a verified shortcut after selection. "
                 "When removing several items, remember their original labels, work from the last item backwards "
                 "and read the new IDs after each change. Never reuse old positions or IDs after layout changes. "
                 "An accepted click is not evidence of success. After acting, use done only for a visible result, "
-                "or ask a question with say when blocked. Never announce success before verification."
+                "or use say when blocked. Never announce success before verification."
             )
         if len(images) > len(frames) and not self.cfg.guide:
             prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith("inspect "))

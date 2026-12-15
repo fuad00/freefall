@@ -604,9 +604,13 @@ class SessionBrain(Brain):
                 decision = await review(self.provider, goal, self.frontmost_app(), cmd,
                                         frame, self.confirmed[-4:], self.table)
             if (cmd.verb == "open" and decision in ("ALLOW", "AMBIGUOUS")
-                    and not named_destination(self.task, cmd.args["text"])
                     and not self.interrupted.is_set() and not self.killswitch.stopped):
-                decision = "ALLOW" if await self._confirm_destination(cmd.args["text"]) else "CANCELLED"
+                ask = self.gate.confirmations
+                if not named_destination(self.task, cmd.args["text"], allow_short=not ask):
+                    if ask:
+                        decision = "ALLOW" if await self._confirm_destination(cmd.args["text"]) else "CANCELLED"
+                    else:
+                        decision = "AMBIGUOUS"
             if self.interrupted.is_set() or self.killswitch.stopped:
                 decision = "INTERRUPTED"
             elif self.executor.required_frontmost and (
@@ -643,13 +647,14 @@ class SessionBrain(Brain):
                     "LABEL_GONE": "Цель больше не видна. Нажатие отменено.",
                     "REPEATED_POINT": "Повторное нажатие остановлено. Проверьте цель.",
                     "CANCELLED": "Выбор приложения не подтверждён.",
+                    "AMBIGUOUS": "Цель неоднозначна. Действие отменено.",
                     "NO_EFFECT": "Повтор остановлен. На экране ничего не изменилось.",
                     "FOCUS_CHANGED": "Сменилось активное приложение.",
                     "STALE": "Цель изменилась, пока я проверял экран.",
                     "UNAVAILABLE": "Не удалось проверить действие на сервере.",
                     "INTERRUPTED": "Действие прервано.",
                 }
-                reason = reasons.get(decision, "Не удалось подтвердить цель. Уточните, что нужно сделать.")
+                reason = reasons.get(decision, "Не удалось подтвердить цель. Действие отменено.")
                 self.killswitch.trigger(reason if self.cfg.russian_replies else f"Action review: {decision}")
                 return
         await super()._run_act(cmd, timing, frame, assessment)

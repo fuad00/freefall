@@ -86,13 +86,14 @@ struct SettingsView: View {
         Section(header: FormHeader("Safety")) {
             Toggle(isOn: $state.confirmRisky) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Ask before sending, deleting, paying or entering a password")
-                    Text("Everything else runs without asking. Off: Freefall never asks.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Ask for confirmation")
+                    Text("Ask before sending, deleting, paying, entering passwords or using an uncertain target. When off, allowed actions run without confirmation and ambiguous actions stop.").font(T.callout).foregroundStyle(P.ink2)
                 }
             }
             Stepper(value: $state.countdown, in: 1...10) {
                 HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
             }
+            .disabled(!state.confirmRisky)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Minimum target confidence")
@@ -104,7 +105,9 @@ struct SettingsView: View {
                     if !editing { state.captureChanged(true) }
                 }
                     .accessibilityIdentifier("act-min-confidence")
-                Text("Low confidence points at the candidate and asks before acting. 0% turns it off.")
+                Text(state.confirmRisky
+                     ? "Below this threshold, Freefall asks before acting. Set to 0% to disable the threshold."
+                     : "Below this threshold, Freefall stops without asking. Set to 0% to disable the threshold.")
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Toggle(isOn: $state.driveConsent) {

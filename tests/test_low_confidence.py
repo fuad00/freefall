@@ -431,3 +431,27 @@ def test_russian_clarification_requires_clear_yes():
         assert Session._yes_reply(answer) and Brain._yes_answer(answer)
     for answer in ("Нет", "Да, но не нажимай", "не подтверждаю"):
         assert not Session._yes_reply(answer) and not Brain._yes_answer(answer)
+
+
+@pytest.mark.parametrize("pointer", [False, True])
+def test_ask_off_stops_uncertain_action_without_pending_reply(pointer):
+    class LowPointer:
+        name = "low"
+
+        async def point(self, instruction, **kwargs):
+            return PointResult("done", lines=["click 20 20"], confidence=0.4)
+
+    async def run():
+        decider = FakeDecider({"target": {"choice": "button 'Search'", "confidence": 0.4},
+                               "risk": 0, "step_done": 0.9})
+        action = 'point "Click Search"' if pointer else 'click 20 20'
+        brain, _, _, _, executor = make_brain(action + '\ndone "ok"\n', decider=decider)
+        if pointer:
+            brain.pointer = LowPointer()
+        brain.gate.confirmations = False
+        result = await brain.run("search" if pointer else "click this")
+        assert result.status == "stopped"
+        assert not brain.said and not executor.seen
+        assert brain.pending_clarification is None
+        assert await brain.answer_clarification("да") == "none"
+    asyncio.run(run())

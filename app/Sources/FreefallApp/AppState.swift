@@ -150,8 +150,7 @@ final class AppState: ObservableObject {
             else if onboarded { connect() }
         }
     }
-    /// Ask before sending, deleting, paying or entering credentials (default
-    /// on). Off: Freefall never asks. Sent to the brain in session.create.
+    /// Master confirmation preference, including target and destination questions.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     /// Point and ask instead of acting when a resolved target's confidence is
     /// below this (default 0.6; 0 turns it off). Sent in session.create.

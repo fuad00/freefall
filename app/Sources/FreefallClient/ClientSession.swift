@@ -805,6 +805,11 @@ public final class ClientSession {
     }
 
     func confirm(_ r: ConfirmRequest) {
+        // A stale or older brain may still request approval. Never grant it silently.
+        guard config.confirmations else {
+            send(EventType.confirmReply, ConfirmReply(confirmID: r.confirm_id, approved: false))
+            return
+        }
         if let o = overlay {
             o.model.requestConfirm(id: r.confirm_id, summary: r.summary,
                                    countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown))
