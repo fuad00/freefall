@@ -533,6 +533,30 @@ class SessionBrain(Brain):
         return (owner in selected and current.get(owner) == cmd.args["el"]
                 and set(original) - set(selected) <= current.keys() <= set(original))
 
+    async def _wait_for_reflow(self, cmd, timeout=1.4):
+        """Wait for a second layout update only when a list just shrank.
+
+        Some clients first drop the removed item, then resize its neighbours.
+        Planning against the transient table wastes a model call and can never
+        pass the final table identity check. Never relax that check.
+        """
+        if not self.table or not self.elements or self.interrupted.is_set() or self.killswitch.stopped:
+            return
+        control = cmd.args["element"]
+        original = peers(self.table, control)
+        latest = self.elements.latest
+        if not self._scope or len(original) < 2 or not latest or latest is self.table:
+            return
+        remaining = peers(latest, control)
+        if not remaining or not remaining.keys() < original.keys():
+            return
+        if remaining.keys() == set(self._scope[1]) - set(self._scope[2]):
+            return
+        try:
+            await asyncio.wait_for(self.elements.next_table(latest), timeout)
+        except TimeoutError:
+            pass
+
     async def _confirm_destination(self, name):
         s = self.executor.s
         token = uuid.uuid4().hex
@@ -552,7 +576,12 @@ class SessionBrain(Brain):
         if guarded:
             start = time.monotonic()
             location = (cmd.args["x"], cmd.args["y"]) if cmd.verb in ("click", "double") else None
-            if location and self._previous_click and all(
+            if (cmd.verb == "el_press" and self.elements and self.elements.latest
+                    and self.elements.latest.table != cmd.args.get("table")):
+                # Drop a stale proposal before paying for scope or visual review.
+                # A fresh plan still needs both reviews and all execution checks.
+                decision = "TABLE_CHANGED"
+            elif location and self._previous_click and all(
                 abs(a-b) <= 12 for a, b in zip(location, self._previous_click)
             ):
                 # A neighbouring item may have moved into a vacated location.
@@ -597,6 +626,10 @@ class SessionBrain(Brain):
                 timing.extra.update(verdict="deny", error="review_" + decision.lower())
                 timing.dispatched_t = self.clock.now()
                 self._finish_timing(timing)
+                if decision == "TABLE_CHANGED":
+                    self._refused_turn = True
+                    self.feedback.append("No action taken. The layout changed. Re-read the new IDs.")
+                    return
                 if decision in {"LABEL_GONE", "REPEATED_POINT", "OUTSIDE_SCOPE"} and not self._repeat_warned:
                     self._repeat_warned = True
                     self._refused_turn = True
@@ -715,6 +748,7 @@ class SessionBrain(Brain):
                 if cmd.verb == "el_press":
                     # Allow the client to report the settled layout after an AX action.
                     await asyncio.sleep(0.45)
+                    await self._wait_for_reflow(cmd)
                 latest = await self.ring.wait_for(lambda f: f.seq > frame.seq and f.t > self._last_dispatch_t, 3)
                 if latest is None:
                     self.killswitch.trigger("Не получил новый кадр после действия.")

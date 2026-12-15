@@ -249,3 +249,72 @@ def test_shifted_ids_cannot_authorize_a_different_item():
     assert not allowed("click 77 125")
     worker.table = scene("ACC")
     assert not allowed("press #2")
+
+
+def test_batch_waits_only_while_a_shorter_list_can_reflow():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from freefall.elements import ElementTable, ElementStore
+    from freefall.server.dispatch import SessionBrain
+
+    def scene(labels):
+        return ElementTable(labels, 1, 640, 480, {
+            n: dict(role="AXButton", title="Remove", ancestor=label, x=70, y=n*40, w=15, h=15)
+            for n, label in enumerate(labels, 1)
+        })
+
+    async def run():
+        worker = object.__new__(SessionBrain)
+        worker.table = scene("ABCD")
+        worker.elements = ElementStore()
+        worker.interrupted = asyncio.Event()
+        worker.killswitch = SimpleNamespace(stopped=False)
+        worker.elements.next_table = AsyncMock()
+        worker._scope = worker.table.get(2), tuple("ABCD"), ("B", "C")
+        cmd = parse_line("press #2", width=640, height=480, elements=worker.table)
+        for labels in ("ABCD", "AD", "AXD"):
+            worker.elements.put(scene(labels))
+            await worker._wait_for_reflow(cmd)
+        worker.elements.next_table.assert_not_awaited()
+        worker.elements.put(scene("ACD"))
+        await worker._wait_for_reflow(cmd)
+        worker.elements.next_table.assert_awaited_once_with(worker.elements.latest)
+        worker.interrupted.set()
+        await worker._wait_for_reflow(cmd)
+        assert worker.elements.next_table.await_count == 1
+
+    asyncio.run(run())
+
+
+def test_obsolete_proposal_replans_before_any_paid_review(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from freefall.elements import ElementTable
+    from freefall.server.dispatch import SessionBrain
+
+    async def run():
+        old = ElementTable("old", 1, 640, 480, {
+            1: dict(role="AXButton", title="Apply", x=40, y=20, w=80, h=20)
+        })
+        cmd = parse_line("press #1", width=640, height=480, elements=old)
+        worker = object.__new__(SessionBrain)
+        worker.cfg = SimpleNamespace(review_actions=True)
+        worker.killswitch = SimpleNamespace(stopped=False)
+        worker.interrupted = asyncio.Event()
+        worker.executor = SimpleNamespace(required_frontmost=None)
+        worker.clock = SimpleNamespace(now=lambda: 1.)
+        worker.elements = SimpleNamespace(latest=ElementTable("new", 2, 640, 480, old.elements))
+        worker._releasing = worker._in_pointer = worker._refused_turn = False
+        worker.timings, worker.feedback = [], []
+        worker._within_scope = AsyncMock()
+        review_call = AsyncMock()
+        monkeypatch.setattr("freefall.server.dispatch.review", review_call)
+        assessment = Mock()
+        timing = SimpleNamespace(turn=2, extra={})
+        await worker._run_act(cmd, timing, screenshot(), assessment)
+        assert worker._refused_turn and timing.extra["verdict"] == "deny"
+        assessment.cancel.assert_called_once()
+        worker._within_scope.assert_not_awaited()
+        review_call.assert_not_awaited()
+
+    asyncio.run(run())
