@@ -741,6 +741,7 @@ async def _run_async(args, cfg: Config) -> int:
         cursor=cursor_position,
         ax_chain=None if sys.platform == "win32" else element_chain,
         config=BrainConfig(
+            act_min_confidence=cfg.act_min_confidence,
             max_turns=cfg.max_turns,
             max_seconds=cfg.max_seconds,
             max_tokens=cfg.max_tokens,

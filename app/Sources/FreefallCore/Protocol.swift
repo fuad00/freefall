@@ -114,13 +114,16 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var capture: String?
     /// false: the user turned confirmations off; the brain never asks.
     public var confirmations: Bool?
+    /// Low-confidence target resolutions below this point (0..1) point and ask
+    /// instead of acting. nil uses the brain's config; 0 turns it off.
+    public var act_min_confidence: Double?
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
-                capabilities: [String]? = Freefall.capabilities) {
+                capabilities: [String]? = Freefall.capabilities, actMinConfidence: Double? = nil) {
         self.client = client
         self.displays = displays
         self.modes = mode == .dryRun ? ["dry-run"] : ["dry-run", mode.rawValue]
@@ -129,6 +132,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.target_app = targetApp
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
+        self.act_min_confidence = actMinConfidence
         self.capabilities = capabilities
     }
 }
@@ -616,6 +620,8 @@ public struct ClockReport: Codable, Equatable, Sendable {
     public var disp: Double?
     public var app: Double?
     public var fb: Double?
+    /// Confidence of the resolved target for this action, when one was resolved.
+    public var confidence: Double?
 }
 
 public struct ErrorEvent: Codable, Equatable, Sendable {

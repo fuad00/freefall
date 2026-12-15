@@ -93,6 +93,20 @@ struct SettingsView: View {
             Stepper(value: $state.countdown, in: 1...10) {
                 HStack { Text("Countdown"); Spacer(); Text("\(state.countdown) s").font(T.mono.monospacedDigit()).foregroundStyle(P.ink2) }
             }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Minimum target confidence")
+                    Spacer()
+                    Text(state.actMinConfidence <= 0 ? "Off" : "\(Int((state.actMinConfidence * 100).rounded()))%")
+                        .font(T.mono.monospacedDigit()).foregroundStyle(P.ink2)
+                }
+                Slider(value: $state.actMinConfidence, in: 0...1, step: 0.05) { editing in
+                    if !editing { state.captureChanged(true) }
+                }
+                    .accessibilityIdentifier("act-min-confidence")
+                Text("Low confidence points at the candidate and asks before acting. 0% turns it off.")
+                    .font(T.callout).foregroundStyle(P.ink2)
+            }
             Toggle(isOn: $state.driveConsent) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Allow Drive mode")

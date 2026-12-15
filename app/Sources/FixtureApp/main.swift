@@ -39,6 +39,13 @@ struct FixtureView: View {
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("search-button")
             }
+            HStack(spacing: 8) {
+                // Two identical buttons for low-confidence target disambiguation tests.
+                Button("Choose") { model.opened = "Chose first" }
+                    .accessibilityIdentifier("choice-button-1")
+                Button("Choose") { model.opened = "Chose second" }
+                    .accessibilityIdentifier("choice-button-2")
+            }
             Text(model.result)
                 .font(.system(size: 14, design: .monospaced))
                 .accessibilityIdentifier("result-label")

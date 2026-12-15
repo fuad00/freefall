@@ -147,7 +147,8 @@
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
         "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
-        "app_notes": {"type": "boolean"}
+        "app_notes": {"type": "boolean"},
+        "act_min_confidence": {"type": "number", "minimum": 0, "maximum": 1}
       },
       "examples": [{"client": "Freefall.app/0.2", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
     },
@@ -438,7 +439,8 @@
         "cmd_id": {"type": "string"},
         "obs": {"type": ["number", "null"]}, "net": {"type": ["number", "null"]}, "inf": {"type": ["number", "null"]},
         "line": {"type": ["number", "null"]}, "disp": {"type": ["number", "null"]}, "app": {"type": ["number", "null"]},
-        "fb": {"type": ["number", "null"]}
+        "fb": {"type": ["number", "null"]},
+        "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
       },
       "examples": [{"cmd_id": "0001", "obs": 12.5, "net": 1.0, "inf": 300.0, "line": 20.0, "disp": 3.0, "app": null, "fb": null}]
     },

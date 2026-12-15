@@ -58,6 +58,7 @@ class PointResult:
     setup_ms: float = 0.0  # connect + view + warmup + session
     first_press_ms: float | None = None  # instruction -> first click-like line
     capture: Rect | None = None
+    confidence: float | None = None  # target-resolution confidence when reported (0..1)
 
     def summary(self) -> str:
         s = f"pointer {self.status}"
@@ -72,6 +73,8 @@ class PointResult:
         s += f", setup {self.setup_ms:.0f} ms"
         if self.first_press_ms is not None:
             s += f", first press {self.first_press_ms:.0f} ms"
+        if self.confidence is not None:
+            s += f", confidence {self.confidence:.2f}"
         return s
 
 
