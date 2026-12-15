@@ -3,6 +3,15 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct ConfidenceProtocolTests {
+    @Test func inputRequiresExactForegroundName() throws {
+        let data = Data(#"{"cmd_id":"x","line":"press cmd+w","required_frontmost":"Google Chrome"}"#.utf8)
+        let cmd = try JSONDecoder().decode(WireCommand.self, from: data)
+        #expect(cmd.permitsFocus("Google Chrome"))
+        #expect(!cmd.permitsFocus("Google Chrome Canary"))
+        #expect(!cmd.permitsFocus("Finder"))
+        #expect(!cmd.permitsFocus(nil))
+    }
+
     @Test func sessionCreateEncodesActMinConfidenceOnlyWhenSet() throws {
         let display = DisplayInfo(id: 1, widthPt: 10, heightPt: 10, scale: 2, originX: 0, originY: 0)
         let set = SessionCreate(displays: [display], mode: .background, inputBackend: "ax+pid", actMinConfidence: 0.4)

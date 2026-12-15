@@ -659,3 +659,54 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
 
     asyncio.run(run())
     assert sent == []
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("В Google Chrome закрой все вкладки, которые связаны с GitHub.", "Google Chrome"),
+    ("В Safari, найди вкладку", "Safari"),
+    ("В приложении Visual Studio Code открой файл", "Visual Studio Code"),
+    ("Привет, как дела?", None),
+    ("В Chrome://settings нажми кнопку", None),
+    ("В Google Chrome сейчас много вкладок?", None),
+])
+def test_explicit_app_scope(text, expected):
+    from freefall.server.dispatch import named_app
+    assert named_app(text) == expected
+
+
+@pytest.mark.parametrize("focus", ["Google Chrome", "Finder", None])
+def test_drive_focus_before_tab_input(monkeypatch, focus):
+    planner = FakeProvider(script='press cmd+w\ndone "ok"\n')
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openai-compatible:fixture"
+            await send(ws, "client.state", frontmost_app="Finder")
+            await send(ws, "input.text.append", text="В Google Chrome закрой вкладку GitHub.")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == 'open "Google Chrome"' and not planner.calls
+            if focus is None:
+                await send(ws, "computer.command.results", results=[
+                    dict(cmd_id=c["cmd_id"], at=1, ok=False, error="open_not_found")
+                ])
+                await until(ws, "task.updated", state="stopped")
+                assert not planner.calls
+                return
+            await ack(ws, c)
+            await send(ws, "client.state", frontmost_app="Google Chrome")
+            await asyncio.sleep(.10)
+            assert not planner.calls
+            await send(ws, "client.state", frontmost_app=focus)
+            await ws.send(frame(18, "blue"))
+            if focus == "Finder":
+                await until(ws, "task.updated", state="stopped")
+                assert not planner.calls
+                return
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["required_frontmost"] == "Google Chrome"
+            assert c["seq"] == 18 and c["line"] == "press cmd+w"
+            await ack(ws, c)
+            await s.stop()
+
+    asyncio.run(run())

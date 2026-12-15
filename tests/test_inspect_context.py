@@ -54,3 +54,13 @@ def test_outside_inspect_does_not_report_an_unrelated_edge_control():
     call = brain.provider.calls[1]
     assert call["images"] == 1
     assert "outside the screenshot" in call["messages"][1].content
+
+
+def test_zoom_turn_offers_decision_instead_of_another_inspect():
+    brain, _ = guide_brain(["inspect 4 5 10 8\n", 'done "checked"\n'])
+    brain.cfg.guide = False
+    asyncio.run(brain.run("Check the button"))
+    first, zoom = brain.provider.calls[:2]
+    assert "inspect X Y W H" in first["messages"][0].content
+    assert "inspect X Y W H" not in zoom["messages"][0].content
+    assert "requested zoom is already attached" in zoom["messages"][1].content

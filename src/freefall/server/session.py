@@ -542,6 +542,7 @@ class Session:
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
                 self.state.pop("ax_focus", None)
+                self.state.pop("frontmost_app", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
                 if "drive_consent" in d:

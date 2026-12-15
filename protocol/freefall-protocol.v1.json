@@ -368,6 +368,7 @@
         "line": {"type": "string"},
         "seq": {"type": "integer", "minimum": 0},
         "frame_seq": {"type": "integer", "minimum": 0},
+        "required_frontmost": {"type": "string", "minLength": 1, "description": "If set, reject input unless this app is still frontmost."},
         "mode": {"enum": ["dry-run", "background", "drive", "guide"]},
         "target": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
                    "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "display": {"$ref": "#/$defs/DisplayId"}}},

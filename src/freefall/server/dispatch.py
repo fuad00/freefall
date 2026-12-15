@@ -1,6 +1,8 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
+import re
 import uuid
 from io import BytesIO
 
@@ -8,9 +10,10 @@ from PIL import Image
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
-from ..brain.loop import Brain
+from ..brain.loop import Brain, RunResult
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, quote, describe_command, parse_line
+from ..platforms import resolve_platform
 from ..elements import _clean_text
 from ..safety.gate import MODIFIER_KEYS, SafetyGate
 
@@ -184,7 +187,24 @@ def scripted(spec: str | None) -> bool:
     return (spec or "").partition(":")[0].strip().lower() in SCRIPTED_VENDORS
 
 
+def named_app(task: str) -> str | None:
+    """An explicit leading app scope followed by a Russian imperative."""
+    match = re.match(
+        r'^\s*[Вв] (?:приложении )?([A-Z][A-Za-z0-9-]*(?: [A-Z][A-Za-z0-9-]*){0,4}),? +'
+        r'(?i:закрой|открой|найди|покажи|выбери|введи|напиши|перейди|скажи|проверь|нажми)\b',
+        task,
+    )
+    return match[1] if match else None
+
+
 class WireSink(Executor):
+    required_frontmost: str | None = None
+
+    def focused(self):
+        front = self.s.state.get("frontmost_app")
+        return bool(self.required_frontmost and isinstance(front, str)
+                    and front.casefold() == self.required_frontmost.casefold())
+
     def __init__(self, session, scripted=False):
         super().__init__(DryRunBackend(), session.clock)
         self.s = session
@@ -220,6 +240,10 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if self.required_frontmost and cmd.verb in MUTATING | {"move"}:
+            if not self.focused() or cmd.verb == "open":
+                return ExecResult(cmd, error="focus_changed")
+            item["required_frontmost"] = self.required_frontmost
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":
@@ -465,7 +489,43 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
+    async def focus_app(self, name):
+        # Use the normal gate and require a positive foreground report, even
+        # when NSWorkspace accepted the activation request.
+        sink = self.executor
+        if not await self.ring.wait_first():
+            return False
+        front = self.frontmost_app()
+        if not front or front.casefold() != name.casefold():
+            await self.raw(["open " + quote(name)])
+            if (not self.timings or self.timings[-1].extra.get("error")
+                    or self.timings[-1].extra.get("verdict") == "deny" or self.interrupted.is_set()):
+                return False
+        sink.required_frontmost = name
+        for _ in range(60):
+            if sink.focused():
+                break
+            await asyncio.sleep(0.05)
+        if not sink.focused():
+            return False
+        # Do not give the planner pre-activation screenshots.
+        seq = self.ring.newest().seq
+        fresh = await self.ring.wait_for(lambda f: f.seq > seq, 3)
+        self.cfg.frames_per_turn = 1
+        return fresh is not None and sink.focused()
+
     async def run(self, task):
+        s = self.executor.s
+        if (s.mode == "drive" and resolve_platform(s.platform) == "macos" and not s.local and not s.target_app
+                and (name := named_app(task))):
+            if not await self.focus_app(name):
+                return RunResult("stopped", summary=f"Не удалось подтвердить фокус {name}. Ввод остановлен.")
+            self.hints.append(
+                f"{name} is now in front. Stay in this application. Do not open it again. "
+                "For browser tab tasks, use the browser's tab search when available. Verify each "
+                "matching site by its hostname before closing a tab. Never guess from an icon or "
+                "a truncated title. Recheck after each close. Stop if you cannot verify a match."
+            )
         result = await super().run(task)
         await self.report_updates()
         return result

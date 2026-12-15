@@ -1488,6 +1488,14 @@ class Brain:
                 'instead of numeric click coordinates. Describe the target in English and keep the visible label verbatim. '
                 'Use one point command and wait for the next screenshot before deciding if the task is done.'
             )
+        if len(images) > len(frames) and not self.cfg.guide:
+            prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith("inspect "))
+            context += (
+                "\nThe requested zoom is already attached. No further inspect commands this turn. "
+                'If the visible goal is satisfied output only done "<verified result>". '
+                'If unsure, output only say "<what you verified and a question>". '
+                "Otherwise act on the next verified target. Never guess."
+            )
         if self.cfg.russian_replies:
             prompt += ("\nUse Russian for spoken replies and summaries (say and done), unless the user "
                        "requests another language. Keep all command verbs in English and preserve literal input.")
@@ -1835,7 +1843,7 @@ class Brain:
         start = self.clock.now()
         if self.tasks.active() is None:
             self.tasks.add(task, activate=True)
-        first = await self.ring.wait_first(timeout=5.0)
+        first = self.ring.newest() or await self.ring.wait_first(timeout=5.0)
         if first is None:
             return RunResult("error", error="no frames captured (Screen Recording permission?)")
         if self.transcript:

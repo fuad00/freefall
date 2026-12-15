@@ -514,6 +514,14 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var target: Target?
     public var mode: String?
     public var image: Picture?
+    /// Restrict input to the explicitly named foreground application.
+    public var required_frontmost: String?
+
+    public func permitsFocus(_ name: String?) -> Bool {
+        guard let expected = required_frontmost else { return true }
+        guard let name, !expected.isEmpty else { return false }
+        return expected.caseInsensitiveCompare(name) == .orderedSame
+    }
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?

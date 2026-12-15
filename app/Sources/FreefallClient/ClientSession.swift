@@ -1003,7 +1003,13 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
+            // The user may have switched apps during model inference or queueing.
+            let out: ExecOutcome
+            if cmd.required_frontmost != nil && !cmd.permitsFocus(Apps.frontmost?.localizedName) {
+                out = ExecOutcome(ok: false, error: "focus_changed", via: "none")
+            } else {
+                out = backend.execute(command, mapping: mapping)
+            }
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 self.finish(cmd, out)
