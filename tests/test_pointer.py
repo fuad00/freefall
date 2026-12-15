@@ -645,3 +645,52 @@ def test_mcp_point_tool_quotes_the_instruction():
     parsed = parse_line(args["lines"][0])
     assert parsed.verb == "point" and parsed.args["text"] == 'Click "Apply" \\ now'
     assert json.dumps(args)  # plain data over the control channel
+
+
+def test_deixis_pointer_click_drag_and_not_found(monkeypatch):
+    from freefall.point.deixis import DeixisPointer
+    from freefall.types import Frame
+
+    replies = [
+        '{"x": 500, "y": 250}',
+        '{"start": {"x": 100, "y": 200}, "end": {"x": 800, "y": 600}}',
+        '{"not_found": true}',
+    ]
+
+    class FakeResp:
+        def __init__(self, content):
+            self._content = content
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": self._content}}]}
+
+    class FakeClient:
+        is_closed = False
+
+        async def post(self, url, json=None):
+            return FakeResp(replies.pop(0))
+
+    ptr = get_pointer("deixis:http://127.0.0.1:8083/v1", Config())
+    assert isinstance(ptr, DeixisPointer)
+    ptr._client = FakeClient()
+    frame = Frame(b"\xff\xd8jpeg", 1000, 800, 0.0)
+    dispatched = []
+
+    async def dispatch(line):
+        dispatched.append(line)
+        return True
+
+    async def go():
+        r1 = await ptr.point("Click Save", frames=frame, dispatch=dispatch)
+        r2 = await ptr.point("Drag card", frames=frame, dispatch=dispatch)
+        r3 = await ptr.point("Click missing", frames=frame, dispatch=dispatch)
+        return r1, r2, r3
+
+    r1, r2, r3 = asyncio.run(go())
+    assert r1.status == "done" and r1.lines == ["click 500 200 left"]
+    assert r2.status == "done" and r2.lines == ["drag 100 160 800 480"]
+    assert r3.status == "impossible" and r3.lines == []
+    assert dispatched == ["click 500 200 left", "drag 100 160 800 480"]

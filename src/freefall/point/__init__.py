@@ -36,8 +36,13 @@ class Pointer(Protocol):
 
 def pointer_url(spec: str, cfg: Config) -> str:
     vendor, rest = split_spec(spec)
+    if vendor == "deixis":
+        url = rest or "http://127.0.0.1:8083/v1"
+        if not url.startswith(("http://", "https://")):
+            raise PointerError(f"deixis pointer URL must start with http:// or https://, got {url!r}")
+        return url
     if vendor != "dexter":
-        raise PointerError(f"unknown pointer {spec!r} (use dexter or dexter:ws://host:port/ws)")
+        raise PointerError(f"unknown pointer {spec!r} (use dexter, deixis, or dexter:ws://host:port/ws)")
     url = rest or cfg.dexter_url
     if not url:
         raise PointerError("pointer dexter needs FREEFALL_DEXTER_URL (for example ws://127.0.0.1:8770/ws)")
@@ -66,6 +71,16 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
 def get_pointer(spec: str, cfg: Config) -> Pointer | None:
     if not spec or spec.strip().lower() in ("off", "none"):
         return None
+    vendor, _ = split_spec(spec)
+    if vendor == "deixis":
+        from .deixis import DeixisPointer
+
+        return DeixisPointer(
+            pointer_url(spec, cfg),
+            api_key=cfg.api_key("openai-compatible"),
+            max_seconds=cfg.pointer_max_seconds,
+            guard=guard_for(cfg),
+        )
     from .. import __version__
 
     return DexterPointer(
