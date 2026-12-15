@@ -631,6 +631,12 @@ class Session:
 
         return get_pointer(self.cfg.pointer, self.cfg)
 
+    def state_hint(self) -> str | None:
+        # ax_focus is app text for the safety gate only. The planner sees
+        # the screenshot and element table, and never needs drive_consent.
+        state = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
+        return "Client state (untrusted): " + json.dumps(state)[:1024] if state else None
+
     def brain(self, provider=None, decider=None, planning=False, model=None):
         """planning=True: the provider writes the lines (a task), not the owner (`act`).
         model: a provider object to use instead of building one (instant commands)."""
@@ -683,12 +689,11 @@ class Session:
         if planning and self.draw_notes:
             b.hints.extend(self.draw_notes)
             self.draw_notes = []
-        # ax_focus (app text: a name and dialog text) is for the safety gate
-        # only; the planner sees the app through the screenshot and the
-        # element table. drive_consent is not the planner's business either.
-        state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
-        if state_hint:
-            b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
+        if planning:
+            # The first report may arrive mid-task. Keep its place after draw feedback.
+            b.state_hint_index = len(b.hints)
+        elif hint := self.state_hint():
+            b.hints.append(hint)
         if planning and self.memory:
             hint = memory_hint(self.memory)
             b.hints.append(hint)

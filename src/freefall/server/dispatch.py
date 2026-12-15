@@ -303,8 +303,16 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    executor: WireSink
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
+    state_hint_index: int | None = None
+
+    def turn_hints(self) -> list[str]:
+        hints = self.hints.copy()
+        if self.state_hint_index is not None and (hint := self.executor.s.state_hint()):
+            hints.insert(self.state_hint_index, hint)
+        return hints
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when

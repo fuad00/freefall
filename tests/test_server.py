@@ -197,6 +197,47 @@ def test_drive_consent_omitted_from_planner_hints():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("initial", [None, "Notes"])
+def test_planner_sees_current_client_state_each_turn(tmp_path, initial):
+    s = Session(Config(provider="fake", decider="fake", data_dir=str(tmp_path)))
+    s.media(frame())
+    s.draw_notes = ["Drawing dismissed"]
+    s.memory = "Prefer large text"
+    planner = FakeProvider(script="wait 1\n")
+    prefix = "Client state (untrusted): "
+    logged = []
+
+    async def report(app, x):
+        state = dict(held=[], frontmost_app=app, pointer=dict(x=x, y=50))
+        data = dict(state, ax_focus={"title": "Private title"}, drive_consent=False)
+        await s.receive(json.dumps(dict(type="client.state", data=data)))
+        return state
+
+    async def run():
+        first = await report(initial, 10) if initial else None
+        brain = s.brain(planning=True, model=planner)
+        brain.task = "read chart"
+        brain.app_notes.add("Preview", "Show both pages")
+        brain._log = lambda event, **fields: logged.append(fields["context"]) if event == "turn" else None
+
+        for turn, app in enumerate([initial, "Preview", "Mail"], 1):
+            state = first if turn == 1 else await report(app, 30 * turn)
+            await brain._turn(turn)
+            prompt = planner.calls[turn - 1]["messages"][1].content
+            assert ("Show both pages" in prompt) == (app == "Preview")
+            assert s.memory not in logged[-1] and "Show both pages" not in logged[-1]
+            for text in (prompt, logged[-1]):
+                hints = [line.removeprefix(prefix) for line in text.splitlines() if line.startswith(prefix)]
+                assert [json.loads(h) for h in hints] == ([state] if state else [])
+            if state:
+                assert prompt.index("Drawing dismissed") < prompt.index(prefix) < prompt.index(s.memory)
+
+    try:
+        asyncio.run(run())
+    finally:
+        s.tasks.close()
+
+
 def test_stale_replans(monkeypatch):
     planner = FakeProvider(script=["click 2 3\npress space\n", 'done "new"'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
