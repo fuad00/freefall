@@ -136,6 +136,7 @@ struct SettingsView: View {
                 HStack {
                     Picker("", selection: Binding(get: { state.provider }, set: { name in
                         state.provider = name
+                        if let key = BrainLaunch.provider(named: name).keyAccount { keyAccount = key }
                         state.model = BrainLaunch.provider(named: name).defaultModel
                         state.brainSettingsChanged()
                     })) {
@@ -144,6 +145,16 @@ struct SettingsView: View {
                     TextField("", text: $state.model).font(T.mono).textFieldStyle(.roundedBorder).frame(width: 130)
                         .onSubmit { state.brainSettingsChanged() }
                 }
+            }
+            if state.provider == "LiteLLM" {
+                HStack {
+                    Text("Base URL").fixedSize()
+                    TextField("https://server/v1", text: $state.compatibleURL).labelsHidden()
+                        .textFieldStyle(.roundedBorder).onSubmit { state.brainSettingsChanged() }
+                    Button("Apply") { state.brainSettingsChanged() }
+                }
+                Text("Use a vision model alias. Save the optional key as OPENAI_COMPATIBLE_API_KEY.")
+                    .font(T.caption)
             }
             ChatGPTPlanRow(state: state)
         }
@@ -274,7 +285,13 @@ struct SettingsView: View {
             Section(header: FormHeader("Voice")) {
                 LabeledContent("Microphone") { Text("System default").foregroundStyle(P.ink2) }
                 LabeledContent("Format") { Text("24 kHz mono, 40 ms chunks").font(T.mono).foregroundStyle(P.ink2) }
-                Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                if state.provider == "LiteLLM" {
+                    LabeledContent("Распознавание") { Text("GigaAM-Dev · на Mac") }
+                    Text("Удерживайте ⌃Space и говорите. Отпустите, чтобы отправить текст в LiteLLM. Аудио остаётся на Mac.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    Text("The microphone opens while you hold the talk keys, and stays open while Live is on.").font(T.callout).foregroundStyle(P.ink2)
+                }
             }
             Section(header: FormHeader("Spoken replies")) {
                 Toggle("Speak replies", isOn: $state.voiceOn)
@@ -282,7 +299,7 @@ struct SettingsView: View {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
-                .disabled(!state.voiceOn)
+                .disabled(!state.voiceOn || state.provider == "LiteLLM")
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")

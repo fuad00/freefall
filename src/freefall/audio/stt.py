@@ -4,11 +4,16 @@
   groq:<model>        any OpenAI-compatible transcription endpoint via base_urls
   openai-compatible:<model>  a local or self-hosted server; the key is optional
   gemini:<model>      Google Gemini generateContent with inline WAV audio
+  gigaam:dev          local Russian GigaAM-Dev GGUF on macOS
   fake:<text>         returns fixed text (tests)
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import subprocess
+import tempfile
+from pathlib import Path
 import io
 import time
 import wave
@@ -115,6 +120,34 @@ class GeminiTranscription:
         return "".join(parts).strip()
 
 
+class GigaAMDev:
+    """Offline push-to-talk. Never pass provider keys or transcripts to subprocess logs."""
+
+    name = "gigaam:dev"
+    root = Path.home() / "Library/Application Support/Freefall/GigaAM-Dev"
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        if not pcm or not any(pcm):
+            return ""
+        return await asyncio.to_thread(self._decode, pcm, rate)
+
+    def _decode(self, pcm: bytes, rate: int) -> str:
+        with tempfile.TemporaryDirectory(prefix="freefall-asr-") as directory:
+            work = Path(directory)
+            wav = work / "speech.wav"
+            out = work / "result.txt"
+            wav.write_bytes(pcm_to_wav(pcm, rate))
+            options = dict(check=True, timeout=45, env={"PATH": "/usr/bin:/bin"},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if rate != 16000:
+                target = work / "mono.wav"
+                subprocess.run(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", wav, target], **options)
+                wav = target
+            subprocess.run([self.root / "transcribe-cli", "-q", "--threads", "6", "-m",
+                            self.root / "GigaAM-Dev-Q8_0.gguf", "-o", out, wav], **options)
+            return out.read_text(encoding="utf-8").strip()
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -132,6 +165,8 @@ class FakeSTT:
 
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
+    if spec == "gigaam:dev":
+        return GigaAMDev()
     if vendor == "fake":
         return FakeSTT(model)
     if vendor in {"openai", "groq", "openai-compatible"}:

@@ -204,6 +204,10 @@ struct OnboardingView: View {
                 .accessibilityLabel("Model")
         }
         .padding(.bottom, 8)
+        if chosen.name == "LiteLLM" {
+            TextField("Base URL (https://server/v1)", text: $state.compatibleURL)
+                .textFieldStyle(.roundedBorder).padding(.bottom, 6)
+        }
         if let account = chosen.keyAccount {
             HStack(spacing: 8) {
                 if hasKey && !keyDraft.replacing {

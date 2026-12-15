@@ -114,6 +114,11 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
+    @Published var compatibleURL: String {
+        didSet {
+            if let url = BrainLaunch.compatibleURL(compatibleURL) { defaults.set(url, forKey: "compatibleURL") }
+        }
+    }
     @Published var provider: String { didSet { defaults.set(provider, forKey: "provider") } }
     @Published var model: String { didSet { defaults.set(model, forKey: "model") } }
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
@@ -166,7 +171,7 @@ final class AppState: ObservableObject {
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: provider == "LiteLLM" ? .system : voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -207,6 +212,7 @@ final class AppState: ObservableObject {
         let d = UserDefaults.standard
         mode = InputMode(rawValue: d.string(forKey: "mode") ?? "") ?? .background
         brainURL = d.string(forKey: "brainURL") ?? Freefall.defaultBrainURL
+        compatibleURL = d.string(forKey: "compatibleURL") ?? ""
         provider = d.string(forKey: "provider") ?? "OpenAI"
         model = d.string(forKey: "model") ?? "gpt-6-luna"
         driveConsent = d.bool(forKey: "driveConsent")
@@ -248,8 +254,8 @@ final class AppState: ObservableObject {
     /// Live is on), and OpenAI when its key is saved (speech-to-text and the
     /// safety check).
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && provider != "LiteLLM" ? LiveProviders.forApp(liveProvider) : nil,
+                              openAIKey: provider != "LiteLLM" && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL)
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -335,6 +341,7 @@ final class AppState: ObservableObject {
     /// Plain-words check before a real run: does the picked provider have a key?
     var missingKey: String? {
         let p = BrainLaunch.provider(named: provider)
+        if p.vendor == "openai-compatible" { return nil } // Keyless servers are supported.
         guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
@@ -372,9 +379,21 @@ final class AppState: ObservableObject {
             openSession(at: url)
             return
         }
+        var endpoint: String?
+        if provider == "LiteLLM" {
+            guard let valid = BrainLaunch.compatibleURL(compatibleURL),
+                  !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                let why = "Enter a LiteLLM model and HTTPS base URL in Settings > Models."
+                status = .unreachable(why)
+                brainNote = why
+                failPending(why)
+                return
+            }
+            endpoint = valid
+        }
         brainNote = brain.running ? nil : "Starting the brain"
         let accounts = keyAccountsForBrain
-        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
+        brain.ensure(brainURL: url.absoluteString, providerSpec: providerSpec, endpoint: endpoint, keys: { KeychainStore.keys(for: accounts) }) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
             switch outcome {
@@ -394,6 +413,7 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        if provider == "LiteLLM" { setLive(false) }
         guard brain.running else {
             if session != nil { connect() }  // re-apply the effective mode (Demo = dry run)
             return
@@ -449,7 +469,10 @@ final class AppState: ObservableObject {
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && self.live { self.endLive(notify: false) }
+            if !l.on && self.live {
+                self.endLive(notify: false)
+                if let error = l.error { self.overlay.model.showError(error) }
+            }
         }
         s.events.say = { [weak self] text in self?.demoSaid = text }
         s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
@@ -535,6 +558,7 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
+        if on && provider == "LiteLLM" { return }
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
         // The Live model's company must be in what the user accepted; if it

@@ -16,12 +16,14 @@ from .base import Answer, Question
 RISKY = re.compile(
     r"\b(send|sent|reply|forward|publish|post|tweet|delete|remove|erase|trash|empty\s+trash|"
     r"permanently|uninstall|format|rm\s+-rf|drop\s+table|buy|purchase|pay|payment|checkout|"
+    r"удал\w*|сотри\w*|отправ\w*|опублику\w*|оплат\w*|купи\w*|переведи\s+деньги|парол\w*|"
     r"place\s+order|order\s+now|transfer|wire|password|passcode|credentials?)\b",
     re.I,
 )
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"
+    r"открой|покажи|найди|нажми|напиши|введи|закрой|прокрути|запусти|останови|пожалуйста|"
     r"can you|could you|please|help me|let'?s|freefall)\b",
     re.I,
 )

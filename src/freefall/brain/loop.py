@@ -65,6 +65,7 @@ class BrainConfig:
     # here with feedback to use `open "App"`, and the rest of that turn is
     # skipped: its typing would land in the target app instead.
     background: bool = False
+    russian_replies: bool = False
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -559,6 +560,9 @@ class Brain:
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
                                guide=self.cfg.guide)
+        if self.cfg.russian_replies:
+            prompt += ("\nUse Russian for spoken replies and summaries (say and done), unless the user "
+                       "requests another language. Keep all command verbs in English and preserve literal input.")
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "

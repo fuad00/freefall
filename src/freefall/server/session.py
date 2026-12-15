@@ -429,6 +429,7 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                russian_replies=cfg.stt == "gigaam:dev",
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
@@ -587,7 +588,17 @@ class Session:
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        from ..providers.base import ProviderError
+
+        spec = provider or cfg.live_provider
+        try:
+            backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
+        except (ProviderError, ValueError):
+            message = "Check your Live provider and API key in Settings."
+            if spec.split(":")[0] in ("gemini-live", "gemini") and not cfg.api_key("gemini"):
+                message = "Gemini Live needs GEMINI_API_KEY. You can still send text tasks."
+            await self.emit("live.state", on=False, provider=spec, error=message)
+            return
         grounder = None
         if cfg.grounder:
             try:

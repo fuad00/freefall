@@ -253,3 +253,27 @@ def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
 
     with pytest.raises(RuntimeError, match="no API key for STT openai:gpt-4o-mini-transcribe"):
         _stt_capture(monkeypatch, "openai:gpt-4o-mini-transcribe")
+
+
+def test_gigaam_dev_local_recognition(monkeypatch):
+    from pathlib import Path
+    from freefall.audio.stt import make_stt
+    from freefall.config import Config
+    from freefall.decide.local import IMPERATIVE, risk_level
+
+    calls = []
+    def run(args, **options):
+        assert "OPENAI_COMPATIBLE_API_KEY" not in options["env"]
+        calls.append(args)
+        if "-o" in args:
+            args[args.index("-o") + 1].write_text("Открой календарь.\n", encoding="utf-8")
+
+    monkeypatch.setattr("freefall.audio.stt.subprocess.run", run)
+    stt = make_stt("gigaam:dev", Config())
+    assert asyncio.run(stt.transcribe(silence(1), 24000)) == ""
+    assert not calls
+    text = asyncio.run(stt.transcribe(tone(1), 24000))
+    assert text == "Открой календарь." and IMPERATIVE.search(text)
+    assert risk_level("Удали файл") == 4
+    assert len(calls) == 2 and Path(calls[1][0]).name == "transcribe-cli"
+    assert not calls[1][-1].parent.exists()

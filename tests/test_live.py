@@ -477,3 +477,18 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_missing_gemini_key_keeps_session_usable(monkeypatch):
+    async def run():
+        s, _ = local_session()
+        s.emit = AsyncMock()
+        monkeypatch.setattr(Config, "api_key", lambda self, vendor: None)
+        await s.receive(json.dumps(dict(type="live.start", data=dict(provider="gemini-live:test"))))
+        assert s.live is None
+        assert "GEMINI_API_KEY" in s.emit.await_args.kwargs["error"]
+        await s.live_start("fake:fixture")
+        assert s.live is not None
+        await s.close()
+
+    asyncio.run(run())
