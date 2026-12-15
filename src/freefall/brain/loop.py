@@ -119,6 +119,7 @@ class BrainConfig:
     background: bool = False
     act_min_confidence: float = 0.6
     russian_replies: bool = False
+    review_actions: bool = False
 
 
 # Shortcuts the system handles, not the app in front, per platform. Key names
@@ -1092,6 +1093,14 @@ class Brain:
             self.tasks.note(cmd.args["text"])
         elif cmd.verb == "task":
             self._task_cmd(cmd)
+        elif (cmd.verb == "say" and self.cfg.review_actions and self._last_dispatch_t is not None
+              and not cmd.args["text"].rstrip().endswith(("?", "？"))):
+            # An affirmative report after an action needs the same verification
+            # as done. Do not speak it until the result has been checked.
+            self._done_summary = cmd.args["text"] or "done"
+            if assessment is not None:
+                assessment.cancel()
+            return
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
             self.said.append(cmd.args["text"])
@@ -1498,6 +1507,14 @@ class Brain:
                 'instead of numeric click coordinates. Describe the target in English and keep the visible label verbatim. '
                 'Use one point command and wait for the next screenshot before deciding if the task is done.'
             )
+        if self.cfg.review_actions:
+            context += (
+                "\nChoose one next step only. If there is no explicit request to act, respond with say only. "
+                "Do not assume an application when the task is ambiguous and the target is not visible. "
+                "Ask which application to use. Acknowledge uncertainty about prior activity if no history is available. "
+                "An accepted click is not evidence of success. After acting, use done only for a visible result, "
+                "or ask a question with say when blocked. Never announce success before verification."
+            )
         if len(images) > len(frames) and not self.cfg.guide:
             prompt = "\n".join(line for line in prompt.splitlines() if not line.startswith("inspect "))
             context += (
@@ -1567,14 +1584,14 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
-        switching_app = False
+        end_of_step = False
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued, switching_app
+            nonlocal n_cmds, done_queued, end_of_step
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
-                if switching_app and getattr(p, "verb", None) != "release":
+                if end_of_step and getattr(p, "verb", None) != "release":
                     continue
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
@@ -1610,8 +1627,10 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **self._plan(p)))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))
+                if self.cfg.review_actions and p.verb in (MUTATING | {"point", "inspect", "say"}) - {"hold"}:
+                    end_of_step = True
                 if p.verb == "open" and self.cfg.app_client and not self.cfg.background and not self.cfg.dry_run:
-                    switching_app = True
+                    end_of_step = True
                 if p.verb == "done":
                     done_queued = True
 

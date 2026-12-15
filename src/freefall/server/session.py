@@ -193,6 +193,7 @@ class Session:
         self.stopping = False
         self.stopped = set()
         self.state = {}
+        self.front_seq = 0
         self.state_t = 0.0  # monotonic time of the last client.state
         # When and after which command a line last moved keyboard focus
         # (SessionBrain); a focus report older than that does not count.
@@ -542,6 +543,8 @@ class Session:
                 # A report without ax_focus means nothing is focused (or the
                 # client cannot tell): never keep an older focus.
                 self.state.pop("ax_focus", None)
+                if d.get("frontmost_app") != self.state.get("frontmost_app"):
+                    self.front_seq = self.ring.seq
                 self.state.pop("frontmost_app", None)
                 self.state.update(d)
                 self.state_t = time.monotonic()
@@ -708,6 +711,10 @@ class Session:
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
             ),
+        )
+        b.cfg.review_actions = bool(
+            planning and not self.local and self.mode == "drive"
+            and getattr(b.provider, "vendor", "") == "openai-compatible"
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
@@ -905,7 +912,10 @@ class Session:
                 self.tasks.note(result.summary or result.status, t.id)
             else:
                 message = failure_message(result)
-                self.tasks.note(result.summary if result.status == "unverified" and result.summary else message, t.id)
+                # Keep legacy summaries for other modes. In reviewed Drive a rejected
+                # completion claim must not appear as a successful history entry.
+                legacy = result.status == "unverified" and not getattr(b.cfg, "review_actions", False)
+                self.tasks.note(result.summary if legacy and result.summary else message, t.id)
                 self.stopped.add(t.id)
                 log(f"task {t.id} {result.status}: {message}")
                 await self.emit("error", code=result.status, message=message)

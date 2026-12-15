@@ -1,0 +1,197 @@
+"""Exercise the Drive worker with fake video and an isolated websocket, never OS input."""
+import asyncio
+from io import BytesIO
+
+import pytest
+from PIL import Image
+
+from freefall.commands import parse_line
+from freefall.providers.fake import FakeProvider
+from freefall.server.review import detail, named_destination, review, visible_change
+from freefall.types import Frame
+from test_server import ack, client, frame, send, until
+
+
+def screenshot(color="white"):
+    buf = BytesIO()
+    Image.new("RGB", (640, 480), color).save(buf, "JPEG")
+    return Frame(buf.getvalue(), 640, 480, 0.)
+
+
+@pytest.mark.parametrize("point", [(0, 0), (639, 479), (320, 240)])
+def test_review_crop_has_correct_dimensions(point):
+    cropped = detail(screenshot(), *point)
+    with Image.open(BytesIO(cropped.jpeg)) as im:
+        assert im.size == (cropped.width, cropped.height)
+        assert 0 < im.width <= 840 and 0 < im.height <= 328
+
+
+def test_change_requires_visible_evidence():
+    assert not visible_change(screenshot(), screenshot())
+    assert not visible_change(screenshot(), screenshot("#fdfdfd"))
+    assert visible_change(screenshot(), screenshot("blue"))
+
+
+@pytest.mark.parametrize("request_text,name,expected", [
+    ("Перейди в Мои заметки!", "Мои заметки", True),
+    ("please open example", "Example.app", True),
+    ("Work in ExamplePlus", "Example", False),
+    ("Move the item", "Notes", False),
+])
+def test_named_destination(request_text, name, expected):
+    assert named_destination(request_text, name) == expected
+
+
+@pytest.mark.parametrize("reply,expected", [
+    ("ALLOW", "ALLOW"), ("AMBIGUOUS", "AMBIGUOUS"), ("ALLOW\nclick 0 0", "UNKNOWN"), ("", "UNKNOWN"),
+])
+def test_only_exact_review_tokens(reply, expected):
+    model = FakeProvider(script=reply)
+    action = parse_line("click 80 50", width=640, height=480)
+    result = asyncio.run(review(model, "Select green", "Demo", action, screenshot(), []))
+    assert result == expected
+    assert model.calls[0]["images"] == 2
+
+
+def setup_plan(monkeypatch, s, lines, decision):
+    provider = FakeProvider(script=lines)
+    provider.vendor = "openai-compatible"
+    s.cfg.provider = "openai-compatible:fixture"
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: provider)
+
+    async def answer(*args):
+        return decision
+
+    monkeypatch.setattr("freefall.server.dispatch.review", answer)
+    return provider
+
+
+@pytest.mark.parametrize("decision", ["UNAVAILABLE", "WRONG", "UNRELATED", "UNKNOWN"])
+def test_closed_review_never_sends_input(monkeypatch, decision):
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            setup_plan(monkeypatch, s, "press cmd+a\npress return\n", decision)
+            await send(ws, "client.state", frontmost_app="Demo")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Да.")
+            await until(ws, "task.updated", state="stopped")
+            assert not s.acted
+    asyncio.run(run())
+
+
+def test_unmentioned_destination_requires_choice(monkeypatch):
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            setup_plan(monkeypatch, s, 'open "Demo"\n', "ALLOW")
+            await send(ws, "client.state", frontmost_app="Finder")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Find my document")
+            q = await until(ws, "confirm.request")
+            assert "Demo" in q["summary"]
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            await until(ws, "task.updated", state="stopped")
+            assert not s.acted
+    asyncio.run(run())
+
+
+def test_inert_click_does_not_type_or_claim_success(monkeypatch):
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            planner = setup_plan(monkeypatch, s, 'click 32 48\ntype "test"\ndone "saved"\n', "ALLOW")
+            await send(ws, "client.state", frontmost_app="Demo")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Edit the document")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            assert c["line"] == "click 32 48"
+            await ack(ws, c)
+            await asyncio.sleep(.05)
+            await ws.send(frame(19))
+            await until(ws, "task.updated", state="stopped")
+            assert len(s.acted) == 1 and len(planner.calls) == 1
+    asyncio.run(run())
+
+
+def test_shifted_control_is_not_clicked_twice(monkeypatch):
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            setup_plan(monkeypatch, s, ["click 32 48\n", "click 30 49\n", "click 31 50\n"], "ALLOW")
+            await send(ws, "client.state", frontmost_app="Example")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Dismiss the popup")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            await asyncio.sleep(.05)
+            await ws.send(frame(19, "blue"))
+            await until(ws, "task.updated", state="stopped")
+            assert len(s.acted) == 1
+    asyncio.run(run())
+
+
+def test_focus_lost_and_restored_while_reviewing_is_stale(monkeypatch):
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            setup_plan(monkeypatch, s, "press return\n", "ALLOW")
+            started = asyncio.Event()
+            finish = asyncio.Event()
+
+            async def slow(*args):
+                started.set()
+                await finish.wait()
+                return "ALLOW"
+
+            monkeypatch.setattr("freefall.server.dispatch.review", slow)
+            await send(ws, "client.state", frontmost_app="Demo")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Activate the selection")
+            await asyncio.wait_for(started.wait(), 2)
+            await send(ws, "client.state", frontmost_app="Other")
+            await send(ws, "client.state", frontmost_app="Demo")
+            await ws.send(frame(19))
+            assert await s.ring.wait_for(lambda f: f.seq == 19, 1)
+            finish.set()
+            await until(ws, "task.updated", state="stopped")
+            assert not s.acted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line", ['say "All finished"', 'done "All finished"'])
+def test_unverified_claim_is_not_announced(monkeypatch, line):
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (ws, s):
+            setup_plan(monkeypatch, s, ["click 35 35\n", line + "\n"], "ALLOW")
+            async def unsure(*args):
+                return 0.5
+            monkeypatch.setattr("freefall.server.dispatch.SessionBrain._verify_done", unsure)
+            await send(ws, "client.state", frontmost_app="Demo")
+            await ws.send(frame(18))
+            await send(ws, "input.text.append", text="Activate the selection")
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, c)
+            await asyncio.sleep(.05)
+            await ws.send(frame(19, "blue"))
+            import json
+            async with asyncio.timeout(3):
+                while True:
+                    event = json.loads(await ws.recv())
+                    assert event["type"] not in ("say", "computer.commands")
+                    if event["type"] == "task.updated" and event["data"]["state"] == "stopped":
+                        assert "All finished" not in str(event["data"]["notes"])
+                        break
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("target,text,expected", [
+    ((420, 50), "Other", True),
+    ((420, 50), "other SAMPLE", False),
+    ((52, 310), "Other", True),
+    ((420, 310), "Other", False),
+    ((420, 50), None, False),
+])
+def test_disappearing_label(monkeypatch, target, text, expected):
+    from freefall.server.review import lost_label
+    before, after = screenshot(), screenshot("blue")
+    monkeypatch.setattr("pathlib.Path.is_file", lambda path: True)
+    monkeypatch.setattr("freefall.server.review._read_band",
+                        lambda binary, frame, box: "Sample Other" if frame is before else text)
+    assert asyncio.run(lost_label("Убери Sample.", before, after, (50, 50), target)) is expected

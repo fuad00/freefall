@@ -3,9 +3,12 @@
 import asyncio
 import base64
 import uuid
+import sys
+import time
 from io import BytesIO
 
 from PIL import Image
+from .review import lost_label, named_destination, review, visible_change
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -189,6 +192,7 @@ def scripted(spec: str | None) -> bool:
 
 class WireSink(Executor):
     required_frontmost: str | None = None
+    reviewed_plan = False
 
     def focused(self):
         front = self.s.state.get("frontmost_app")
@@ -219,6 +223,9 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
+        # Crops already exist in the brain. Keep completion claims local until verified.
+        if self.reviewed_plan and cmd.verb in ("inspect", "done"):
+            return ExecResult(cmd, posted_t=s.clock.now())
         if stale(cmd, frame, s.ring.newest(), s.clock.now()):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
@@ -231,7 +238,7 @@ class WireSink(Executor):
             mode=s.mode,
         )
         if self.required_frontmost and cmd.verb != "open" and cmd.verb in MUTATING | {"move"}:
-            if not self.focused():
+            if not self.focused() or (self.reviewed_plan and s.front_seq >= frame.seq):
                 return ExecResult(cmd, error="focus_changed")
             item["required_frontmost"] = self.required_frontmost
         if point := target(cmd, frame):
@@ -477,6 +484,103 @@ class SessionBrain(Brain):
                 t.extra["reported"] = mark
 
     _initial_view = None
+    _switched_app = False
+    _last_input = None
+    _unchanged = None
+    _previous_click = None
+    _previous_view = None
+    _repeat_warned = False
+
+    async def _confirm_destination(self, name):
+        s = self.executor.s
+        token = uuid.uuid4().hex
+        await s.label("Waiting for you")
+        try:
+            return await s.request(
+                token, "confirm.request", 60, confirm_id=token, cmd_id="destination_" + token,
+                summary=f"Открыть «{name}»?" if self.cfg.russian_replies else f"Open {name}?",
+                countdown_s=60,
+            ) is True
+        finally:
+            await s.label("Working")
+
+    async def _run_act(self, cmd, timing, frame, assessment):
+        guarded = (self.cfg.review_actions and not self._releasing
+                   and cmd.verb in MUTATING | {"move"} and not self.killswitch.stopped)
+        if guarded:
+            start = time.monotonic()
+            location = (cmd.args["x"], cmd.args["y"]) if cmd.verb in ("click", "double") else None
+            if location and self._previous_click and all(
+                abs(a-b) <= 12 for a, b in zip(location, self._previous_click)
+            ):
+                # A neighbouring item may have moved into a vacated location.
+                # Re-read the screen once, without posting another click.
+                decision = "REPEATED_POINT"
+            elif location and self._previous_click and await lost_label(
+                self.task, self._previous_view, frame, self._previous_click, location
+            ):
+                decision = "LABEL_GONE"
+            elif self._unchanged == (cmd.raw, frame.jpeg):
+                decision = "NO_EFFECT"
+            else:
+                decision = await review(self.provider, self.task, self.frontmost_app(), cmd,
+                                        frame, self.confirmed[-4:])
+            if (cmd.verb == "open" and decision in ("ALLOW", "AMBIGUOUS")
+                    and not named_destination(self.task, cmd.args["text"])
+                    and not self.interrupted.is_set() and not self.killswitch.stopped):
+                decision = "ALLOW" if await self._confirm_destination(cmd.args["text"]) else "CANCELLED"
+            if self.interrupted.is_set() or self.killswitch.stopped:
+                decision = "INTERRUPTED"
+            elif self.executor.required_frontmost and (
+                not self.executor.focused() or self.executor.s.front_seq >= frame.seq
+            ):
+                decision = "FOCUS_CHANGED"
+            elif decision == "ALLOW" and stale(cmd, frame, self.ring.newest(), self.clock.now()):
+                decision = "STALE"
+            print(f"drive turn={timing.turn} frame={frame.seq} verb={cmd.verb} "
+                  f"source={'pointer' if self._in_pointer else 'planner'} "
+                  f"review={decision} ms={round((time.monotonic()-start)*1000)}",
+                  file=sys.stderr, flush=True)
+            if decision != "ALLOW":
+                if assessment is not None:
+                    assessment.cancel()
+                self._not_run(cmd)
+                timing.extra.update(verdict="deny", error="review_" + decision.lower())
+                timing.dispatched_t = self.clock.now()
+                self._finish_timing(timing)
+                if decision in {"LABEL_GONE", "REPEATED_POINT"} and not self._repeat_warned:
+                    self._repeat_warned = True
+                    self._refused_turn = True
+                    self.feedback.append(
+                        "Click withheld. Check whether the requested text is still visible. The layout may have shifted. Inspect the current image. "
+                        "If the requested items are gone, finish. Otherwise locate a different verified target."
+                    )
+                    return
+                reasons = {
+                    "LABEL_GONE": "Цель больше не видна. Нажатие отменено.",
+                    "REPEATED_POINT": "Повторное нажатие остановлено. Проверьте цель.",
+                    "CANCELLED": "Выбор приложения не подтверждён.",
+                    "NO_EFFECT": "Повтор остановлен. На экране ничего не изменилось.",
+                    "FOCUS_CHANGED": "Сменилось активное приложение.",
+                    "STALE": "Цель изменилась, пока я проверял экран.",
+                    "UNAVAILABLE": "Не удалось проверить действие на сервере.",
+                    "INTERRUPTED": "Действие прервано.",
+                }
+                reason = reasons.get(decision, "Не удалось подтвердить цель. Уточните, что нужно сделать.")
+                self.killswitch.trigger(reason if self.cfg.russian_replies else f"Action review: {decision}")
+                return
+        await super()._run_act(cmd, timing, frame, assessment)
+        if guarded and not timing.extra.get("error") and timing.extra.get("verdict") != "deny":
+            # Keep the original view for an open-only request. For subsequent
+            # work compare against the view in which the first input was planned.
+            if self._switched_app and cmd.verb != "open":
+                self._initial_view = frame
+                self._switched_app = False
+            if cmd.verb != "move":
+                self._previous_click = location
+                self._previous_view = frame if location else None
+                self._repeat_warned = False
+            self._last_input = (cmd, frame)
 
     async def _verify_done(self, summary):
         verdict = await super()._verify_done(summary)
@@ -517,11 +621,19 @@ class SessionBrain(Brain):
         sink = self.executor
         s = sink.s
         guard = s.mode == "drive" and resolve_platform(s.platform) == "macos" and not s.local and not s.target_app
+        if self.cfg.review_actions:
+            sink.reviewed_plan = True
         if guard:
+            if self.cfg.review_actions and s.front_seq and self.ring.seq <= s.front_seq:
+                fresh = await self.ring.wait_for(lambda f: f.seq > s.front_seq, 3)
+                if fresh is None:
+                    self.killswitch.trigger("No fresh frame after focus changed")
+                    return 0, True
             if self._initial_view is None:
                 self._initial_view = self.ring.newest()
             sink.required_frontmost = self.frontmost_app()
             self.cfg.frames_per_turn = 1
+        before = self.ring.seq
         result = await super()._turn(turn)
         if guard and "open" in self._turn_verbs and self._opened and not self.killswitch.stopped:
             name = "Finder" if getattr(sink, "open_kind", None) == "folder" else self._opened
@@ -534,15 +646,37 @@ class SessionBrain(Brain):
             else:
                 self.killswitch.trigger(f"Could not verify foreground app: {name}")
                 return result
-            seq = self.ring.newest().seq
+            seq = max(before, s.front_seq)
             fresh = await self.ring.wait_for(lambda f: f.seq > seq, 3)
             if fresh is None or self.frontmost_app() != front:
                 self.killswitch.trigger("No fresh frame with the requested app in focus")
+            else:
+                self._switched_app = True
+
+        if self.cfg.review_actions and self._last_input and not self.killswitch.stopped:
+            cmd, frame = self._last_input
+            self._last_input = None
+            if cmd.verb in ("click", "double", "press", "type", "el_press", "el_type"):
+                latest = await self.ring.wait_for(lambda f: f.seq > frame.seq and f.t > self._last_dispatch_t, 3)
+                if latest is None:
+                    self.killswitch.trigger("Не получил новый кадр после действия.")
+                elif cmd.verb in ("click", "double", "el_press") and not visible_change(frame, latest):
+                    await asyncio.sleep(0.65)
+                    if not visible_change(frame, self.ring.newest()):
+                        self.killswitch.trigger(
+                            "После нажатия экран не изменился. Останавливаюсь." if self.cfg.russian_replies
+                            else "No visible result after the click. Stopping."
+                        )
+                elif latest.jpeg == frame.jpeg:
+                    self.feedback.append("No visible change. Do not repeat that action. Check focus or ask the user.")
+                    self._unchanged = (cmd.raw, frame.jpeg)
         await self.report_updates()
         return result
 
     async def run(self, task):
         result = await super().run(task)
+        if self.cfg.review_actions and result.status == "done" and result.summary and not self.said:
+            await self.executor.s.emit("say", text=result.summary)
         await self.report_updates()
         return result
 
