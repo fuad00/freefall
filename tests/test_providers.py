@@ -80,6 +80,27 @@ def test_gemini_stream(mock, monkeypatch):
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
 
 
+@pytest.mark.parametrize(("spec", "images", "enabled"), [
+    ("openai-compatible:qwen4-uncensored", [FRAME], True),
+    ("openai-compatible:qwen4-uncensored", [FRAME, FRAME], True),
+    ("openai-compatible:qwen4-uncensored", [], False),
+    ("openai-compatible:qwen4-uncensored-other", [FRAME], False),
+    ("ollama:qwen4-uncensored", [FRAME], False),
+    ("openrouter:qwen4-uncensored", [FRAME], False),
+])
+def test_qwen_screen_reasoning_effort(mock, monkeypatch, spec, images, enabled):
+    seen = mock(lambda _: sse([{"choices": [{"delta": {"content": "click 1 1"}}]}]))
+    provider = get_provider(spec, cfg_with(monkeypatch, OPENROUTER_API_KEY="test"))
+    assert collect(provider, images) == ["click 1 1"]
+    assert len(seen) == 1
+    body = json.loads(seen[0].content)
+    assert body["stream"] is True and body["max_tokens"] == 50
+    if enabled:
+        assert body["reasoning_effort"] == "none"
+    else:
+        assert "reasoning_effort" not in body
+
+
 def test_openrouter_and_compatible(mock, monkeypatch):
     seen = mock(lambda r: sse([
         {"choices": [{"delta": {"content": "wait 5"}}]},

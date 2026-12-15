@@ -54,7 +54,10 @@ class OpenAICompatibleProvider:
         return h
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
-        return build_payload(self.model, messages, images, max_tokens)
+        payload = build_payload(self.model, messages, images, max_tokens)
+        if self.vendor == "openai-compatible" and self.model == "qwen4-uncensored" and images:
+            payload["reasoning_effort"] = "none"
+        return payload
 
     async def stream(
         self,
