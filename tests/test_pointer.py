@@ -717,3 +717,13 @@ def test_local_deixis_rejects_stale_screen(monkeypatch):
     ptr = get_pointer("deixis:local", Config())
     result = asyncio.run(ptr.point("Click General", frames=Frames(), dispatch=dispatch, stop_after_press=True))
     assert result.status == "error" and "changed" in result.detail
+
+
+@pytest.mark.parametrize("name,enabled", [("deixis:local", True), ("dexter", False)])
+def test_local_grounding_instruction(name, enabled):
+    pointer = ScriptedPointer([])
+    pointer.name = name
+    brain, _, provider = brain_with(pointer, 'done "ok"\n')
+    asyncio.run(brain.run("test"))
+    prompt = provider.calls[0]["messages"][0].content
+    assert ("Local Deixis is active" in prompt) is enabled

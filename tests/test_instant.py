@@ -473,10 +473,6 @@ def test_unmatched_text_still_goes_to_the_model(monkeypatch):
     assert built == ["openai:gpt-6-luna", "openai:gpt-6-luna"]
 
 
-def test_russian_wifi_navigation_only():
-    for text in ("Открой вкладку Wi-Fi в системных настройках.", "Зайди в вай фай", "Открой настройки Wi‑Fi"):
-        intent = instant.match(text, platform="macos")
-        assert intent and intent.kind == "open" and intent.text == "Wi-Fi Settings"
-        assert instant.match(text, platform="windows") is None
-    for text in ("Отключи Wi-Fi", "Открой Wi-Fi и подключись", "Открой пароль Wi-Fi", "Не открывай Wi-Fi"):
-        assert instant.match(text, platform="macos") is None
+@pytest.mark.parametrize("tab", ["Wi-Fi", "General", "Bluetooth"])
+def test_settings_tabs_go_to_planner(tab):
+    assert instant.match(f"Открой вкладку {tab} в системных настройках.", platform="macos") is None

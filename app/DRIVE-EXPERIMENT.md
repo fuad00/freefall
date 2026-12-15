@@ -7,8 +7,6 @@ in place for the lifetime of the installation.
 
 Custom uses the configured model endpoint for planning and GigaAM-Dev for Russian
 speech. Numbered labels require a target app and its accessibility table.
-The exact command “Открой вкладку Wi-Fi в системных настройках” opens the macOS
-pane in unrestricted Drive sessions without a model call. It does not change Wi-Fi.
 
 ## Optional local click grounding
 

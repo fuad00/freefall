@@ -527,12 +527,6 @@ public final class Executor {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
         if mode == .guide { return fail(Self.guideRefusal) }
-        if name == "Wi-Fi Settings" {
-            guard mode == .drive, targetApp == nil else { return fail("off_target_app") }
-            guard let url = URL(string: "x-apple.systempreferences:com.apple.wifi-settings-extension"),
-                  NSWorkspace.shared.open(url) else { return fail("open_failed") }
-            return ExecOutcome(ok: true, via: "open", postedAt: clock.now(), observed: ["open": "app"])
-        }
         guard let target = resolveOpen(name) else { return fail("open_not_found") }
         let kind: String
         switch target {

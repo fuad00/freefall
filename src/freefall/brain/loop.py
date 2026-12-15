@@ -1481,6 +1481,13 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
+        if not self.cfg.guide and getattr(self.pointer, "name", "") == "deixis:local":
+            prompt += (
+                '\nLocal Deixis is active. For a visible tab, sidebar row, button or other labeled control '
+                'without an element ID, always output point "Click the <label> <control> in the <location>" '
+                'instead of numeric click coordinates. Describe the target in English and keep the visible label verbatim. '
+                'Use one point command and wait for the next screenshot before deciding if the task is done.'
+            )
         if self.cfg.russian_replies:
             prompt += ("\nUse Russian for spoken replies and summaries (say and done), unless the user "
                        "requests another language. Keep all command verbs in English and preserve literal input.")

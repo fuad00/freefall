@@ -130,7 +130,6 @@ GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 
 POINT_PROMPT = """
 Pointer lane (available in this session):
 point "Click the \\"Apply\\" button"   (one short mouse step: click, double click, right click, drag or scroll; a fast pointer model finds the target and acts)
-- For Deixis, use point only for clicks. Describe the target in English, keeping visible labels unchanged.
 - Prefer point over guessing coordinates for small or hard-to-find targets. One target per point line. Type and press keys yourself.
 """
 
