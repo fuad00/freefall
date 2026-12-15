@@ -24,9 +24,10 @@ from test_server import frame, send, until
 def test_pc_prompts_use_ctrl_shortcuts(platform):
     p = system_prompt(platform=platform)
     assert f"operates a {platform.capitalize()} computer" in p
-    for mac in ("cmd+l", "cmd+t", "cmd+space", "cmd+tab", "cmd+shift+t", "cmd+o", "cmd+shift+/", "macOS"):
+    assert "press ctrl+l, press return" in p
+    for mac in ("cmd+l", "cmd+t", "cmd+space", "cmd+tab", "cmd+o", "cmd+shift+/", "macOS"):
         assert mac not in p, mac
-    for pc in ("ctrl+l", "ctrl+t", "alt+tab", "ctrl+shift+t", "ctrl+o", "ctrl is the shortcut key"):
+    for pc in ("ctrl+l", "ctrl+t", "alt+tab", "ctrl+o", "ctrl is the shortcut key"):
         assert pc in p, pc
     # Other parts of the prompt are unchanged.
     assert "Never send, delete, buy, post or submit" in p

@@ -1481,6 +1481,16 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
+        if self.cfg.app_client and not (self.cfg.guide or self.cfg.background or self.cfg.dry_run):
+            prompt += (
+                '\nCheck the foreground application and visible controls against the user request first. '
+                'If another app is required, output only open "Exact app name" and wait for a fresh frame. '
+                'If the intended app or target is ambiguous, ask with say. '
+                'For a set of items, identify each match from visible evidence. Perform one change, '
+                'then check its effect and locate the remaining matches again as they may have moved. '
+                'Do not repeat an action that had no effect or reversed progress. '
+                'Use only shortcuts whose effect you know in the active app.'
+            )
         if not self.cfg.guide and getattr(self.pointer, "name", "") == "deixis:local":
             prompt += (
                 '\nLocal Deixis is active. For a visible tab, sidebar row, button or other labeled control '
@@ -1557,12 +1567,15 @@ class Brain:
         text_parts: list[str] = []
 
         done_queued = False
+        switching_app = False
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds, done_queued
+            nonlocal n_cmds, done_queued, switching_app
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if switching_app and getattr(p, "verb", None) != "release":
+                    continue
                 if done_queued:
                     # `done` ends the turn: lines the model wrote after it never run.
                     self.print(f"ignored after done: {p.raw}")
@@ -1597,6 +1610,8 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **self._plan(p)))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))
+                if p.verb == "open" and self.cfg.app_client and not self.cfg.background and not self.cfg.dry_run:
+                    switching_app = True
                 if p.verb == "done":
                     done_queued = True
 

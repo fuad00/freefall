@@ -661,52 +661,61 @@ def test_push_to_talk_over_the_cap_says_so_and_sends_nothing(monkeypatch):
     assert sent == []
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("В Google Chrome закрой все вкладки, которые связаны с GitHub.", "Google Chrome"),
-    ("В Safari, найди вкладку", "Safari"),
-    ("В приложении Visual Studio Code открой файл", "Visual Studio Code"),
-    ("Привет, как дела?", None),
-    ("В Chrome://settings нажми кнопку", None),
-    ("В Google Chrome сейчас много вкладок?", None),
-])
-def test_explicit_app_scope(text, expected):
-    from freefall.server.dispatch import named_app
-    assert named_app(text) == expected
-
-
-@pytest.mark.parametrize("focus", ["Google Chrome", "Finder", None])
-def test_drive_focus_before_tab_input(monkeypatch, focus):
-    planner = FakeProvider(script='press cmd+w\ndone "ok"\n')
+@pytest.mark.parametrize("focus", ["Sketch", "Finder", None])
+def test_drive_switch_waits_for_focus_and_discards_old_plan(monkeypatch, focus):
+    planner = FakeProvider(script=['open "Sketch"\npress return\n', 'press cmd+l\ndone "ok"\n'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
         async with client("drive", platform="macos", drive_consent=True) as (ws, s):
             s.cfg.provider = "openai-compatible:fixture"
             await send(ws, "client.state", frontmost_app="Finder")
-            await send(ws, "input.text.append", text="В Google Chrome закрой вкладку GitHub.")
+            await send(ws, "input.text.append", text="Focus the location field in the design app")
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["line"] == 'open "Google Chrome"' and not planner.calls
+            assert c["line"] == 'open "Sketch"' and len(planner.calls) == 1
             if focus is None:
                 await send(ws, "computer.command.results", results=[
                     dict(cmd_id=c["cmd_id"], at=1, ok=False, error="open_not_found")
                 ])
                 await until(ws, "task.updated", state="stopped")
-                assert not planner.calls
+                assert len(planner.calls) == 1
                 return
             await ack(ws, c)
-            await send(ws, "client.state", frontmost_app="Google Chrome")
-            await asyncio.sleep(.10)
-            assert not planner.calls
+            await send(ws, "client.state", frontmost_app="Sketch")
+            await asyncio.sleep(.12)
+            assert len(planner.calls) == 1
             await send(ws, "client.state", frontmost_app=focus)
             await ws.send(frame(18, "blue"))
             if focus == "Finder":
                 await until(ws, "task.updated", state="stopped")
-                assert not planner.calls
+                assert len(planner.calls) == 1
                 return
             c = (await until(ws, "computer.commands"))["cmds"][0]
-            assert c["required_frontmost"] == "Google Chrome"
-            assert c["seq"] == 18 and c["line"] == "press cmd+w"
+            assert c["required_frontmost"] == "Sketch"
+            assert c["seq"] == 18 and c["line"] == "press cmd+l"
             await ack(ws, c)
             await s.stop()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer,expected", [("VERIFIED", 1.0), ("UNKNOWN", 0.5), ("press return", 0.5)])
+def test_visual_followup_never_dispatches_commands(answer, expected):
+    from freefall.decide.local import LocalDecider
+
+    async def run():
+        async with client("drive", platform="macos", drive_consent=True) as (_, s):
+            provider = FakeProvider(script=answer)
+            provider.vendor = "openai-compatible"
+            b = s.brain(model=provider)
+            b.decider = LocalDecider()
+            b.task = "Select the blue background"
+            b._initial_view = s.ring.newest()
+            b._last_dispatch_t = s.clock.now()
+            s.media(frame(18, "blue"))
+            assert await b._verify_done("planner claim") == expected
+            assert len(provider.calls) == 1 and provider.calls[0]["images"] == 2
+            assert "planner claim" not in str(provider.calls[0]["messages"])
+            assert not s.acted
 
     asyncio.run(run())
