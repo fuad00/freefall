@@ -122,6 +122,9 @@ struct SpeechRecognitionSection: View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
                 Text(state.isCustom ? state.customSTT?.recipient ?? "Custom STT" : "Cloud").tag("")
+                if LocalSpeechModel.gigaAMInstalled || state.speechModel == LocalSpeechModel.gigaAM.id {
+                    Text("GigaAM v4 (on this Mac)").tag(LocalSpeechModel.gigaAM.id)
+                }
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }

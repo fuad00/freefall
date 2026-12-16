@@ -65,3 +65,20 @@ import FreefallCore
     state.connect()
     #expect(starts == 1 && state.session == nil)
 }
+
+@MainActor @Test func customPlannerAndLocalGigaAMSurviveRestart() throws {
+    let name = "ai.freefall.test.\(UUID())"
+    let store = try #require(UserDefaults(suiteName: name))
+    defer { store.removePersistentDomain(forName: name) }
+    store.set(CustomServer.name, forKey: "provider")
+    store.set("gigaam:v4", forKey: "speechModel")
+    let llm = try #require(CustomServer(service: .llm, endpoint: "https://vision.example/v1", model: "vision"))
+    llm.persist(in: store)
+    let state = AppState(store: store)
+    #expect(state.providerSpec == "openai-compatible:vision")
+    #expect(state.voiceKeptLocal)
+    #expect(state.brainArguments.contains("gigaam:v4"))
+    #expect(!state.brainArguments.contains("disabled"))
+    #expect(state.keyAccountsForBrain == [llm.account])
+    #expect(state.shownRecipients == ["vision.example"])
+}

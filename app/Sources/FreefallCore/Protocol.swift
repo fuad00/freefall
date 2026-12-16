@@ -170,7 +170,21 @@ public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     ]
 
     /// The saved choice, or nil (cloud) when it names no model here.
-    public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
+    public static func named(_ id: String?) -> LocalSpeechModel? {
+        id == gigaAM.id ? gigaAM : all.first { $0.id == id }
+    }
+
+    // Externally installed sherpa-onnx weights. The model downloader only
+    // manages the entries in all, so it must not offer to remove these files.
+    public static let gigaAM = LocalSpeechModel(id: "gigaam:v4", name: "GigaAM v4", size: "247 MB",
+                                                note: "Russian and English, offline.")
+    public static var gigaAMInstalled: Bool {
+        let root = ProcessInfo.processInfo.environment["FREEFALL_GIGAAM_DIR"] ?? "~/.cache/freefall/gigaam-v4"
+        let dir = URL(fileURLWithPath: (root as NSString).expandingTildeInPath)
+        return ["encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt"].allSatisfy {
+            FileManager.default.isReadableFile(atPath: dir.appendingPathComponent($0).path)
+        }
+    }
 
     /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
     public static func status(line: String) -> (id: String, state: SpeechModelState)? {

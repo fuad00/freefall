@@ -79,6 +79,8 @@ class OpenAICompatibleProvider:
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+        if self.vendor == "openai-compatible" and self.model == "qwen4-uncensored" and images:
+            p["reasoning_effort"] = "none"
         elif self.reasoning_effort:
             p["reasoning_effort"] = self.reasoning_effort
         return p

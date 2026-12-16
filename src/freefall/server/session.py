@@ -20,7 +20,7 @@ from ..app_notes import AppNotes
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, make_stt, voice_stays_local
-from ..audio.stream import Recording
+from ..audio.stream import Recording as AudioRecording
 from ..audio.vad import EnergyVAD
 from ..audio.utterance import clean_transcript, heard_speech, is_hesitation, is_stop
 from ..brain import BrainConfig
@@ -490,17 +490,12 @@ class Session:
                 # this recording is transcribed or sent anywhere.
                 self.drop_audio()
                 self.audio_overflow = True
-                if self._recording is not None:
-                    recording, self._recording = self._recording, None
-                    self._close_recording_soon(recording)
                 return
             self.audio.extend(payload)
             if split_spec(self.cfg.stt) == ("gigaam", "v4-stream"):
                 try:
                     if self._recording is None:
-                        if self._stt is None:
-                            self._stt = make_stt(self.cfg.stt, self.cfg)
-                        self._recording = Recording(self._stt, 24000, max_bytes=24000 * 2 * MAX_TALK_S)
+                        self._recording = AudioRecording(self.speech_recognizer(), 24000, max_bytes=24000 * 2 * MAX_TALK_S)
                     self._recording.push(payload)
                 except Exception:
                     self.audio.clear()
@@ -652,12 +647,18 @@ class Session:
             self.early.cancel()
             self.early = None
 
+    def speech_recognizer(self):
+        if self._stt is None or self._stt_spec != self.cfg.stt:
+            self._stt = make_stt(self.cfg.stt, self.cfg)
+            self._stt_spec = self.cfg.stt
+        return self._stt
+
     def feed_early(self, payload):
         if self.early is None:
             try:
                 if not early_enabled(self.cfg):
                     return
-                self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                self.early = EarlyTranscriber(self.speech_recognizer(), 24000)
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -673,8 +674,6 @@ class Session:
                 if text is not None and self.telemetry:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
-                if self._stt is None:
-                    self._stt = make_stt(self.cfg.stt, self.cfg)
                 # Silence is never transcribed (nor sent to a cloud speech service).
                 if not heard_speech(pcm, 24000):
                     if recording is not None:
@@ -683,7 +682,7 @@ class Session:
                 elif recording is not None:
                     text = await recording.finish()
                 else:
-                    text = await self._stt.transcribe(pcm, 24000)
+                    text = await self.speech_recognizer().transcribe(pcm, 24000)
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)

@@ -547,6 +547,19 @@ final class Hotkey {
 // MARK: - Entry
 
 let argv = CommandLine.arguments
+// Explicit upgrade from the earlier fork. Copy the saved token only when
+// both configurations agree on the exact HTTPS endpoint and model.
+if argv == [argv[0], "--migrate-custom-key"] {
+    let store = UserDefaults.standard
+    guard let server = CustomServer.load(.llm, from: store),
+          server.baseURL.hasPrefix("https://"),
+          server.baseURL == store.string(forKey: "compatibleURL"),
+          server.model == store.string(forKey: "customModel") else { exit(2) }
+    if KeychainStore.has(account: server.account) { exit(0) }
+    guard let key = KeychainStore.read(account: CustomServer.modelKey), !key.isEmpty,
+          KeychainStore.save(key, account: server.account) else { exit(3) }
+    exit(0)
+}
 let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
     exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)

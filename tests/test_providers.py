@@ -438,3 +438,11 @@ def test_anthropic_reports_invalid_text_delta_as_a_provider_error(mock, monkeypa
     with pytest.raises(ProviderError, match="invalid content block delta"):
         collect(provider, images=())
     assert provider.timing.done_at is None
+
+
+def test_custom_qwen4_only_disables_reasoning_for_vision():
+    provider = get_provider("openai-compatible:qwen4-uncensored", Config())
+    assert provider.payload(MSGS, [FRAME], 64)["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in provider.payload(MSGS, [], 64)
+    other = get_provider("openai-compatible:another-model", Config())
+    assert "reasoning_effort" not in other.payload(MSGS, [FRAME], 64)
