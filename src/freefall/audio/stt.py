@@ -1,6 +1,7 @@
 """Pluggable speech-to-text. Specs:
 
   openai:<model>          OpenAI /v1/audio/transcriptions (e.g. gpt-4o-mini-transcribe)
+  remote-stt:<model>      separate OpenAI-compatible speech server with its own key
   groq:<model>            any OpenAI-compatible transcription endpoint via base_urls
   gemini:<model>          Google Gemini generateContent with inline WAV audio
   whisper-local[:<model>] a Whisper server on this Mac (whisper.cpp or faster-whisper),
@@ -117,7 +118,7 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 
 # Local OpenAI-compatible servers (LiteLLM, vLLM, faster-whisper-server, ...)
 # often run without a key, like the openai-compatible planner provider.
-KEYLESS_VENDORS = {"openai-compatible"}
+KEYLESS_VENDORS = {"openai-compatible", "remote-stt"}
 
 
 class OpenAITranscription:
@@ -390,7 +391,7 @@ def make_stt(spec: str, config: Config) -> STT:
         return FakeSTT(model)
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
-    if vendor in {"openai", "groq", "openai-compatible"}:
+    if vendor in {"openai", "groq", "openai-compatible", "remote-stt"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))

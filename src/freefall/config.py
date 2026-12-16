@@ -31,6 +31,7 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "deepseek": ["DEEPSEEK_API_KEY"],
     "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
+    "remote-stt": ["REMOTE_STT_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
@@ -161,6 +162,11 @@ def check_base_url(vendor: str, url: str) -> None:
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
     cleartext_ok = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") == "1"
+    # Custom settings confirm HTTP separately for each saved destination.
+    # Approval of one service never allows cleartext on another URL.
+    if vendor in {"openai-compatible", "remote-stt"}:
+        prefix = vendor.upper().replace("-", "_")
+        cleartext_ok |= os.environ.get(f"FREEFALL_{prefix}_ALLOW_HTTP") == url
     if parts.scheme == "http" and not _is_loopback(host) and not cleartext_ok:
         raise ValueError(
             f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "

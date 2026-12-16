@@ -180,6 +180,19 @@ freefall notes                                                         # list th
 freefall notes remove Mail                                             # or: freefall notes clear
 ```
 
+## Custom models on macOS
+
+In **Settings → Models**, choose **Custom** with automatic startup enabled for the local brain. The LLM and speech-to-text (STT) servers can have different addresses, model IDs and credentials. Each service accepts an OpenAI-compatible HTTP or HTTPS base URL (including any API prefix such as `/v1`) or its full route.
+
+| Service | Route appended to the base URL | What it receives |
+| --- | --- | --- |
+| LLM | `/chat/completions` | Text and screenshots |
+| STT | `/audio/transcriptions` | Speech for transcription |
+
+Use **Save LLM** and **Save STT** independently. Keys are optional for servers without authentication. Each saved key stays in the login Keychain and applies only to that service and base URL. Leave a saved key blank to keep it. To remove it, click the trash icon and save. Prefer HTTPS. For HTTP outside loopback, Freefall asks before enabling unencrypted traffic to that endpoint.
+
+The LLM alone supports typed requests. Configure STT for push to talk. Selecting local-only speech in Voice overrides custom STT.
+
 ## Live mode (preview)
 
 Live mode keeps one realtime multimodal model connected: it hears you continuously, sees the screen as it changes (about one frame per second while you talk, fewer when idle) and acts through tool calls while you are still speaking. It is separate from the `--live` flag, which only turns off dry-run.

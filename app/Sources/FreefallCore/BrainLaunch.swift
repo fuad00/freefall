@@ -56,6 +56,8 @@ public enum BrainLaunch {
                  defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+        Provider(name: CustomServer.name, vendor: "openai-compatible", keyAccount: nil,
+                 defaultModel: "", keyHint: "Configure endpoints in Settings > Models"),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -67,6 +69,7 @@ public enum BrainLaunch {
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+        if name == CustomServer.name { return [] }  // AppState scopes custom accounts to the saved endpoints.
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",

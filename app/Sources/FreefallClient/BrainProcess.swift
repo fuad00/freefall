@@ -22,6 +22,8 @@ public final class BrainProcess {
     /// The command of the brain this object started last (nil before the first start).
     public private(set) var lastCommand: BrainLaunch.Command?
     private(set) var keysPrint: Int?
+    private var settings: [String: String] = [:]
+    private var boundPort: Int?
     private var stdinPipe: Pipe?
     /// The owner token of the brain this object started, and where it
     /// listens (public #958). Behind a lock: start() runs on `queue` and can
@@ -107,7 +109,7 @@ public final class BrainProcess {
     /// a brain this object starts or already owns. Calls `done` on the main queue.
     /// `arguments`: extra `serve` flags (voice settings); a change restarts our child too.
     public func ensure(brainURL: String, providerSpec: String, arguments: [String] = [],
-                       keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
+                       settings: [String: String] = [:], keys: @escaping () -> [String: String], done: @escaping (Outcome) -> Void) {
         guard let ep = BrainLaunch.localEndpoint(brainURL) else {
             DispatchQueue.main.async { done(.alreadyRunning) }  // remote brain: not ours to start
             return
@@ -117,7 +119,10 @@ public final class BrainProcess {
             if running {
                 let k = keys()
                 current = k
-                if spec != providerSpec || args != arguments || keysPrint != BrainLaunch.fingerprint(k) { stopNow() }
+                if spec != providerSpec || args != arguments || boundPort != ep.port ||
+                    self.settings != settings || keysPrint != BrainLaunch.fingerprint(k) {
+                    stopNow()
+                }
             }
             if Self.listening(host: ep.host, port: ep.port) {
                 let mine = running
@@ -125,13 +130,13 @@ public final class BrainProcess {
                 return
             }
             let outcome = start(host: ep.host, port: ep.port, providerSpec: providerSpec, arguments: arguments,
-                                keys: current ?? keys())
+                                settings: settings, keys: current ?? keys())
             DispatchQueue.main.async { done(outcome) }
         }
     }
 
     func start(host: String, port: Int, providerSpec: String, arguments: [String] = [],
-               keys: [String: String]) -> Outcome {
+               settings: [String: String] = [:], keys: [String: String]) -> Outcome {
         let cmd: BrainLaunch.Command
         do {
             cmd = try BrainLaunch.command(
@@ -146,7 +151,12 @@ public final class BrainProcess {
         p.executableURL = URL(fileURLWithPath: cmd.executable)
         p.arguments = cmd.arguments
         let token = BrainLaunch.newOwnerToken()
-        p.environment = BrainLaunch.childEnvironment(base: baseEnvironment, keys: keys, ownerToken: token)
+        var base = baseEnvironment
+        if providerSpec.hasPrefix("openai-compatible:") {
+            // A keyless endpoint must never inherit a shell token.
+            for service in CustomServer.Service.allCases { base.removeValue(forKey: service.key) }
+        }
+        p.environment = BrainLaunch.childEnvironment(base: base.merging(settings) { _, value in value }, keys: keys, ownerToken: token)
         let log = logURL
         // Owner-only log (0600): it never holds keys, but it holds what the brain said.
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
@@ -165,6 +175,8 @@ public final class BrainProcess {
         setOwner((token, host, port))
         spec = providerSpec
         args = arguments
+        self.settings = settings
+        boundPort = port
         keysPrint = BrainLaunch.fingerprint(keys)
         stdinPipe = pipe
         let deadline = Date().addingTimeInterval(startTimeout)
@@ -204,6 +216,8 @@ public final class BrainProcess {
         setOwner(nil)
         spec = nil
         args = []
+        settings = [:]
+        boundPort = nil
         keysPrint = nil
     }
 
