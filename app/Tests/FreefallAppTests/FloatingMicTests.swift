@@ -94,3 +94,46 @@ func clickingTheFloatingMicWhileDisconnectedConnectsOnceAndWaitsForReadiness(_ o
     #expect(connects == 1)
     state.stopFloatingMic()
 }
+
+@MainActor @Test(arguments: ["accepted", "denied", "cancelled", "remote", "changed", "stop"])
+func customLiveUsesOnlyTheLocalHandsFreeSession(_ outcome: String) async throws {
+    let state = onboardingState()
+    state.provider = CustomServer.name
+    state.customLLM = try #require(CustomServer(service: .llm, endpoint: "https://vision.example/v1", model: "vision"))
+    state.speechModel = LocalSpeechModel.gigaAM.id
+    state.consent = Disclosure.Consent(accepted: Set(state.shownRecipients))
+    state.status = .connecting
+    let s = ClientSession(config: SessionConfig())
+    state.session = s
+    state.wire(s)
+    var permission: ((Bool) -> Void)?
+    var starts = 0
+    var panels = 0
+    state.requestFloatingMicAccess = { permission = $0 }
+    state.startFloatingMicInput = { starts += 1 }
+    state.showFloatingMic = { panels += 1 }
+    state.setLive(true)
+    state.setLive(true)
+    #expect(state.liveSwitchOn && !state.live && !state.listening && panels == 1)
+    s.events.connected(SessionCreated(handsfree: true, session: "test", voice_local: outcome != "remote"))
+    if outcome == "remote" { #expect(permission == nil) }
+    if outcome == "cancelled" { state.setLive(false) }
+    permission?(outcome != "denied")
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    let started = ["accepted", "changed", "stop"].contains(outcome)
+    #expect(state.listening == started && state.liveSwitchOn == started)
+    #expect(starts == (started ? 1 : 0))
+    #expect(!state.live)
+    if outcome == "changed" { state.provider = "Local" }
+    else if outcome == "stop" { s.events.emergencyStop() }
+    else { state.setLive(false) }
+    #expect(!state.liveSwitchOn && !state.floatingRequested && !state.listening)
+}
+
+@MainActor @Test func customLiveNeverFallsBackToRemoteSpeech() {
+    let state = onboardingState()
+    state.provider = CustomServer.name
+    state.requestFloatingMicAccess = { _ in Issue.record("Unexpected microphone request") }
+    state.setLive(true)
+    #expect(!state.liveSwitchOn && !state.live && !state.floatingRequested)
+}

@@ -156,6 +156,7 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
         didSet {
+            if provider != oldValue { stopFloatingMic() }
             if live && provider != oldValue && (isCustom || oldValue == CustomServer.name) { endLive(notify: true) }
             defaults.set(provider, forKey: "provider")
         }
@@ -343,6 +344,7 @@ final class AppState: ObservableObject {
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
+            stopFloatingMic()
             defaults.set(speechModel, forKey: "speechModel")
             if !speechModel.isEmpty && live { endLive(notify: true) }
             brainSettingsChanged()
@@ -814,13 +816,13 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            self.brainReportsVoiceLocal = created.voice_local
             self.supportsHandsFree = created.handsfree == true
             if self.waitingForMicConnection {
                 self.waitingForMicConnection = false
                 self.armFloatingMic(s)
             }
             self.brainSession = created.session
-            self.brainReportsVoiceLocal = created.voice_local
             self.rememberedTaskIDs.removeAll()
             self.sendMemory()  // before any queued request, so its plan gets it
             let queued = self.pendingText
@@ -959,16 +961,41 @@ final class AppState: ObservableObject {
 
     // MARK: - Live
 
-    /// Live on: the mic streams continuously to the live model, which watches
-    /// the screen and acts through the same safety gate and modes.
+    // Keep live reserved for the realtime protocol. Custom shares the
+    // hands-free session and its single microphone with the floating panel.
+    var customGigaAM: Bool { isCustom && speechModel == LocalSpeechModel.gigaAM.id }
+    var liveSwitchOn: Bool { isCustom ? customGigaAM && floatingRequested : live }
+    var liveSwitchDetail: String {
+        guard isCustom else {
+            return live ? (liveDetail ?? "Listening and watching") : "Talk while it watches and acts"
+        }
+        guard customGigaAM else { return "Select GigaAM v4 in Settings → Voice" }
+        if let floatingMicProblem { return floatingMicProblem }
+        if floatingRequested && !listening { return floatingMicLabel }
+        return listening && floatingRequested
+            ? "GigaAM · Listening for pauses"
+            : "GigaAM · Each pause sends a request"
+    }
+
     func setLive(_ on: Bool) {
-        if on == live { return }
-        if !on { wantsLive = false; endLive(notify: true); return }
         if isCustom {
             wantsLive = false
-            overlay.model.showError("Custom supports typed requests and push to talk.")
+            if !on { stopFloatingMic(); return }
+            guard customGigaAM else {
+                overlay.model.showError("Select GigaAM v4 in Settings → Voice")
+                return
+            }
+            guard !floatingRequested else { return }
+            guard !listening else {
+                overlay.model.showError("Finish push to talk first")
+                return
+            }
+            toggleFloatingMic()
+            if floatingRequested { showFloatingMic() }
             return
         }
+        if on == live { return }
+        if !on { wantsLive = false; endLive(notify: true); return }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1080,6 +1107,11 @@ final class AppState: ObservableObject {
     }
 
     private func armFloatingMic(_ session: ClientSession) {
+        guard !customGigaAM || voiceStaysLocal else {
+            stopFloatingMic()
+            floatingMicProblem = "Local speech not confirmed. Reconnect."
+            return
+        }
         guard supportsHandsFree else {
             stopFloatingMic()
             floatingMicProblem = "This Freefall service does not support the floating mic."
