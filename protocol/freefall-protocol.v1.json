@@ -23,7 +23,7 @@
   },
   "x-modes": ["dry-run", "background", "drive", "guide"],
   "x-default-mode": "dry-run",
-  "x-capabilities": ["ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
+  "x-capabilities": ["audio.handsfree", "ax.query", "ax.elements", "live", "voice.out", "draw", "draw.visible", "routines"],
   "x-client-errors": ["stale_target", "no_frame_mapping", "no_target_app", "off_target_window", "off_target_element", "element_disabled", "background_focus", "bad_command", "draw_limit", "draw_secure_field", "draw_paused"],
   "x-observed-via": ["ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events", "hid-events", "dry-run", "noop", "overlay"],
   "x-draw": {
@@ -71,7 +71,7 @@
       "additionalProperties": false,
       "properties": {
         "type": {"enum": [
-          "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
+          "session.create", "input.text.append", "input.audio.end", "input.audio.handsfree", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
           "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
@@ -86,6 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.handsfree"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AudioHandsfree"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
@@ -365,6 +366,12 @@
       "examples": [{"table": "t1", "frame_seq": 17, "frame": [1280, 800], "elements": [{"n": 1, "role": "button", "title": "Search", "x": 700, "y": 130, "w": 68, "h": 28}]}]
     },
 
+    "AudioHandsfree": {
+      "x-events": ["input.audio.handsfree"], "x-direction": "client-to-brain",
+      "description": "While enabled, a pause ends each spoken request. Turning off discards unsubmitted speech. Available when session.created.handsfree is true.",
+      "type": "object", "additionalProperties": false, "required": ["on"],
+      "properties": {"on": {"type": "boolean"}}, "examples": [{"on": true}, {"on": false}]
+    },
     "SessionCreated": {
       "x-events": ["session.created"], "x-direction": "brain-to-client", "x-swift": "SessionCreated",
       "type": "object", "required": ["session", "brain"], "additionalProperties": false,
@@ -373,6 +380,7 @@
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
+        "handsfree": {"type": "boolean"},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"}
       },

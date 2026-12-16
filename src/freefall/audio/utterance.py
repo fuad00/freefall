@@ -132,6 +132,10 @@ _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
 
+def is_hesitation(text: str) -> bool:
+    return _norm(text) in {"mm-hmm", "mm hmm", "mhm", "uh-huh", "uh huh", "um", "uh"}
+
+
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()

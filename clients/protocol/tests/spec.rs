@@ -165,6 +165,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<Display>(&s, "Display");
     check::<InputTextAppend>(&s, "InputTextAppend");
     check::<Empty>(&s, "Empty");
+    check::<AudioHandsfree>(&s, "AudioHandsfree");
     check::<CommandResults>(&s, "CommandResults");
     check::<CommandResult>(&s, "CommandResult");
     check::<InputNack>(&s, "InputNack");
