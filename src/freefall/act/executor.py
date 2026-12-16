@@ -28,6 +28,9 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # After `open "App"`: "covered" or "other_display" when the client saw
+    # that the frames cannot show the app's window (#1051), "shown", or None.
+    opened_window: str | None = None
 
 
 class Executor:

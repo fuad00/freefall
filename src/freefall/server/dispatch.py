@@ -151,6 +151,9 @@ def _reported_name(name: str) -> str:
     return _unside(normalize_key(k) or k)
 
 
+# What the client may say about the window of an app `open` just ran on.
+OPENED_WINDOW_VIEWS = ("shown", "covered", "other_display", "off_screen")
+
 class WireGate(SafetyGate):
     def __init__(self, session, decider):
         self.s = session
@@ -375,6 +378,8 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
+        if cmd.verb == "open" and isinstance(observed, dict) and observed.get("window") in OPENED_WINDOW_VIEWS:
+            result.opened_window = observed["window"]
         return result
 
 

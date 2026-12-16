@@ -446,3 +446,49 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
     opened = [r for r in results if r.command.verb == "open"]
     assert len(opened) == 1 and opened[0].error is None
     assert opened[0].opened_app == ("Other" if mode == "drive" else None)
+
+
+@pytest.mark.parametrize(
+    ("mode", "view", "said"),
+    [
+        ("background", "covered", "behind other windows"),
+        ("drive", "other_display", "on another display"),
+        ("background", "off_screen", "none of its windows is on screen"),
+        ("background", "shown", None),
+        ("background", "bogus", None),
+    ],
+)
+def test_an_opened_app_the_frames_cannot_show_is_feedback_not_a_loop(monkeypatch, mode, view, said):
+    """#1051: `open "App"` ran, but App's window is behind other windows
+    (Background) or on another display: the next turn says so, so the
+    planner stops repeating open and a shortcut. Unknown reports say nothing."""
+    as_brain_host(monkeypatch, "macos")
+    seen = []
+    planner(monkeypatch, [['open "Notes"'], ['done "OK"']], seen)
+    extra = dict(drive_consent=True) if mode == "drive" else {}
+
+    async def run():
+        async with client(mode, platform="macos", **extra) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="find the font size setting in Notes")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == 'open "Notes"'
+            if mode == "drive":
+                await send(ws, "client.state", frontmost_app="Notes")
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed={"open": "app", "window": view})],
+            )
+            last = (await until(ws, "computer.commands"))["cmds"][0]
+            assert last["line"] == 'done "OK"'
+            await ack(ws, last)
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+    second_turn = seen[1][1]
+    text = second_turn if isinstance(second_turn, str) else str(second_turn)
+    if said:
+        assert said in text and "opening it again changes nothing" in text
+    else:
+        assert "opening it again changes nothing" not in text
