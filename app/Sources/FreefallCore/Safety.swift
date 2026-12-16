@@ -201,16 +201,29 @@ public enum PointerTolerance: String, CaseIterable, Codable, Sendable {
 }
 
 /// Stale-target check (PROTOCOL.md "Ordering and freshness"): drop a command
-/// whose frame is older than `staleMs` when the screen changed since.
+/// whose frame is older than `staleMs` when the screen changed since, near
+/// its target, in a way the model did not see.
+///
+/// A target that was already moving in the frames up to the command's own (a
+/// game, a video, an animated background, a spinner) changes in every later
+/// frame too, so no fresher frame can make the command pass: it used to be
+/// refused turn after turn until the task ran out of turns. Such a change is
+/// the motion the model saw, and the command runs. The brain applies the
+/// same rule to the pixels (server/dispatch.py `stale`).
 public struct FrameHistory: Sendable {
     public struct Entry: Equatable, Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        /// The changed cells behind `changedRect` (FrameGate.lastRegions);
+        /// nil when the capture did not say, then `changedRect` decides.
+        public var regions: [[Int]]?
     }
 
     public var staleMs: Double
     public var capacity: Int
+    /// How far back the frames that show a moving target may go (ms).
+    public var motionWindowMs: Double = 3000
     public private(set) var entries: [Entry] = []
 
     public init(staleMs: Double = 1500, capacity: Int = 64) {
@@ -218,29 +231,56 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, regions: [[Int]]? = nil) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, regions: regions))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
     public var latest: Entry? { entries.last }
 
+    /// Did `e` change near `p`? nil when unknown (no rect at all).
+    static func touches(_ e: Entry, _ p: (x: Int, y: Int), radius: Int) -> Bool? {
+        func hit(_ r: [Int]) -> Bool {
+            guard r.count == 4 else { return true }
+            return p.x + radius >= r[0] && p.x - radius <= r[0] + r[2] && p.y + radius >= r[1] && p.y - radius <= r[1] + r[3]
+        }
+        guard let rect = e.changedRect else { return nil }
+        if rect.isEmpty { return false }  // heartbeat: nothing changed since the previous frame
+        if let regions = e.regions, !regions.isEmpty { return regions.contains(where: hit) }
+        return hit(rect)
+    }
+
     /// True when the command written against `seq` should be dropped. `point`
     /// is the command's target in frame pixels; when given, only changes that
     /// touch a small box around it count.
     public func isStale(seq: UInt32?, now: Double, point: (x: Int, y: Int)? = nil, radius: Int = 48) -> Bool {
-        guard let seq, let base = entries.first(where: { $0.seq == seq }) else { return false }
+        guard let seq, let i = entries.firstIndex(where: { $0.seq == seq }) else { return false }
+        let base = entries[i]
         guard (now - base.ts) * 1000 > staleMs else { return false }
-        let later = entries.filter { $0.seq > seq }
+        let later = entries[(i + 1)...]
         guard !later.isEmpty else { return false }
         guard let p = point else { return true }
+        var changed = false
         for e in later {
-            guard let r = e.changedRect else { return true }  // unknown region: assume it changed
-            if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame
-            guard r.count == 4 else { return true }
-            let hit = p.x + radius >= r[0] && p.x - radius <= r[0] + r[2] && p.y + radius >= r[1] && p.y - radius <= r[1] + r[3]
-            if hit { return true }
+            guard let hit = Self.touches(e, p, radius: radius) else { return true }  // unknown region: assume it changed
+            if hit {
+                changed = true
+                break
+            }
         }
-        return false
+        guard changed else { return false }
+        return !moving(at: i, point: p, radius: radius)
+    }
+
+    /// The target was moving when the model looked: the command's frame and
+    /// the one before it both changed near `p`, both within `motionWindowMs`
+    /// of the command's frame (not counting heartbeats, which carry no change).
+    func moving(at i: Int, point p: (x: Int, y: Int), radius: Int) -> Bool {
+        let base = entries[i]
+        let recent = entries[...i].reversed().filter { e in
+            (base.ts - e.ts) * 1000 <= motionWindowMs && e.changedRect.map { !$0.isEmpty } ?? true
+        }
+        guard recent.count >= 2 else { return false }
+        return recent.prefix(2).allSatisfy { Self.touches($0, p, radius: radius) == true }
     }
 }

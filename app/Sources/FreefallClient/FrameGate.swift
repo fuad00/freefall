@@ -12,8 +12,15 @@ import Foundation
 /// verified on a frame from before the action until something else moved.
 public struct FrameGate {
     public static let cols = 256, rows = 160
+    /// Grid points per side of a region cell: 32 x 20 cells, ~40 px each in a 1280 px frame.
+    public static let cell = 8
     public var threshold: Int
     public private(set) var last: [UInt8]?
+    /// The cells that changed in the last `feed` that reported a change, in
+    /// frame pixels. The bounding rect `feed` returns spans every change on
+    /// screen: a video in one corner and a clock in another make it cover
+    /// almost all of it. The stale-target check asks these instead.
+    public private(set) var lastRegions: [[Int]] = []
 
     public init(threshold: Int = 6) { self.threshold = threshold }
 
@@ -38,21 +45,35 @@ public struct FrameGate {
     public mutating func feed(_ grid: [UInt8], width: Int, height: Int) -> [Int]? {
         guard let prev = last, prev.count == grid.count else {
             last = grid
+            lastRegions = [[0, 0, width, height]]
             return [0, 0, width, height]
         }
         var minC = Int.max, minR = Int.max, maxC = -1, maxR = -1
+        let cellCols = Self.cols / Self.cell
+        var cells = Set<Int>()
         for i in 0..<grid.count where abs(Int(grid[i]) - Int(prev[i])) > threshold {
             let r = i / Self.cols, c = i % Self.cols
             minC = min(minC, c); maxC = max(maxC, c); minR = min(minR, r); maxR = max(maxR, r)
+            cells.insert((r / Self.cell) * cellCols + c / Self.cell)
         }
         guard maxC >= 0 else { return nil }
         // Keep the baseline until a change is reported so successive small
         // updates can accumulate instead of disappearing into heartbeats.
         last = grid
         let cw = Double(width) / Double(Self.cols), rh = Double(height) / Double(Self.rows)
-        let x = Int(Double(minC) * cw), y = Int(Double(minR) * rh)
-        return [x, y, Int(Double(maxC + 1) * cw) - x, Int(Double(maxR + 1) * rh) - y]
+        func rect(_ c0: Int, _ r0: Int, _ c1: Int, _ r1: Int) -> [Int] {
+            let x = Int(Double(c0) * cw), y = Int(Double(r0) * rh)
+            return [x, y, Int(Double(c1 + 1) * cw) - x, Int(Double(r1 + 1) * rh) - y]
+        }
+        lastRegions = cells.sorted().map { k in
+            let c0 = (k % cellCols) * Self.cell, r0 = (k / cellCols) * Self.cell
+            return rect(c0, r0, c0 + Self.cell - 1, r0 + Self.cell - 1)
+        }
+        return rect(minC, minR, maxC, maxR)
     }
 
-    public mutating func reset() { last = nil }
+    public mutating func reset() {
+        last = nil
+        lastRegions = []
+    }
 }

@@ -11,6 +11,7 @@ from ..types import Frame
 
 class FrameRing:
     def __init__(self, size: int = 8):
+        self.size = size
         self._frames: deque[Frame] = deque(maxlen=size)
         self._lock = threading.Lock()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()

@@ -158,4 +158,50 @@ import Testing
         h.record(seq: 4, ts: 2.5, changedRect: nil)  // unknown region still counts
         #expect(h.isStale(seq: 1, now: 3.0, point: (100, 100)))
     }
+
+    @Test func aMovingTargetIsNotStaleForMoving() {
+        // Slay the Spire 2 in Drive: an animated menu changed at the target
+        // in every frame, so every click was refused as stale until the task
+        // ran out of turns. The model saw it moving; the click runs.
+        var h = FrameHistory(staleMs: 1500)
+        let anim = [[80, 80, 40, 40]]
+        h.record(seq: 1, ts: 0.0, changedRect: [80, 80, 40, 40], regions: anim)
+        h.record(seq: 2, ts: 0.25, changedRect: [80, 80, 40, 40], regions: anim)
+        h.record(seq: 3, ts: 0.5, changedRect: [80, 80, 40, 40], regions: anim)  // the command's frame
+        h.record(seq: 4, ts: 3.0, changedRect: [80, 80, 40, 40], regions: anim)
+        #expect(!h.isStale(seq: 3, now: 3.5, point: (100, 100)))
+        // A still target that changed after the command's frame is stale as before.
+        var still = FrameHistory(staleMs: 1500)
+        still.record(seq: 1, ts: 0.0, changedRect: [])
+        still.record(seq: 2, ts: 0.5, changedRect: [600, 400, 40, 40], regions: [[600, 400, 40, 40]])
+        still.record(seq: 3, ts: 3.0, changedRect: [80, 80, 40, 40], regions: anim)
+        #expect(still.isStale(seq: 2, now: 3.5, point: (100, 100)))
+        // One change before the command (a page that was loading) is not motion.
+        var once = FrameHistory(staleMs: 1500)
+        once.record(seq: 1, ts: 0.0, changedRect: [])
+        once.record(seq: 2, ts: 0.5, changedRect: [80, 80, 40, 40], regions: anim)
+        once.record(seq: 3, ts: 3.0, changedRect: [80, 80, 40, 40], regions: anim)
+        #expect(once.isStale(seq: 2, now: 3.5, point: (100, 100)))
+        // Motion older than the window does not count.
+        var old = FrameHistory(staleMs: 1500)
+        old.record(seq: 1, ts: 0.0, changedRect: [80, 80, 40, 40], regions: anim)
+        old.record(seq: 2, ts: 5.0, changedRect: [80, 80, 40, 40], regions: anim)
+        old.record(seq: 3, ts: 8.0, changedRect: [80, 80, 40, 40], regions: anim)
+        #expect(old.isStale(seq: 2, now: 8.5, point: (100, 100)))
+    }
+
+    @Test func changesFarApartDoNotCoverTheWholeScreen() {
+        // A video top left and a clock bottom right: their bounding rect spans
+        // the screen, but a click in the middle is clear of both.
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: [])
+        h.record(seq: 2, ts: 3.0, changedRect: [0, 0, 1280, 800], regions: [[0, 0, 40, 40], [1240, 760, 40, 40]])
+        #expect(!h.isStale(seq: 1, now: 3.5, point: (640, 400)))
+        #expect(h.isStale(seq: 1, now: 3.5, point: (20, 20)))
+        // Without regions (an older capture) the rect decides, as before.
+        var rectOnly = FrameHistory(staleMs: 1500)
+        rectOnly.record(seq: 1, ts: 0.0, changedRect: [])
+        rectOnly.record(seq: 2, ts: 3.0, changedRect: [0, 0, 1280, 800])
+        #expect(rectOnly.isStale(seq: 1, now: 3.5, point: (640, 400)))
+    }
 }

@@ -23,13 +23,20 @@ public enum Theme {
         public static let cutaway = dynamic(0xE3365A, 0xFF5577)
         public static let landed = dynamic(0x1FA971, 0x38C98B)
         public static let ink = dynamic(0x15171C, 0xF3F4F7)
-        public static let ink2 = dynamic(0x5A606C, 0xA4A9B5)
-        public static let ink3 = dynamic(0x8C919C, 0x6D7380)
+        // Secondary and tertiary text. ink3 was 0x8C919C / 0x6D7380: 3.2:1 and
+        // 3.5:1 on the solid surfaces, and close to 1:1 on Liquid Glass over a
+        // busy background. Now at or above 4.4:1 on surface and surfaceSunken.
+        public static let ink2 = dynamic(0x4F5560, 0xB4B9C4)
+        public static let ink3 = dynamic(0x6B717C, 0x9097A3)
         public static let hairline = dynamic(0x15171C, 0xFFFFFF, la: 0.10, da: 0.09)
         public static let hairlineStrong = dynamic(0x15171C, 0xFFFFFF, la: 0.16, da: 0.16)
         public static let surface = dynamic(0xFFFFFF, 0x1D1F26)
         public static let surfaceSunken = dynamic(0xF2F3F5, 0x15171C)
         public static let materialTint = dynamic(0xFFFFFF, 0x1E2028, la: 0.72, da: 0.78)
+        /// Behind text on a system glass surface (the menu-bar popover on
+        /// macOS 26 and later): enough of `surface` that ink2 and ink3 keep
+        /// their contrast whatever shows through the glass.
+        public static let legibleBacking = dynamic(0xFFFFFF, 0x1D1F26, la: 0.88, da: 0.90)
         public static let stratos = Color(nsColor: NSColor(hex: 0x0E1222))
     }
 
@@ -180,6 +187,20 @@ public struct FloatingSurface<S: Shape>: ViewModifier {
                                   lineWidth: Theme.Accessibility.increaseContrast ? 1 : 0.5))
             .shadow(color: .black.opacity(0.16), radius: 9, y: 6)
             .shadow(color: .black.opacity(0.10), radius: 1, y: 1)
+    }
+}
+
+/// Fills a system glass surface (macOS 26 and later) with `legibleBacking`,
+/// so text keeps its contrast; nothing on earlier systems, whose popover
+/// material is already dense, or with Reduce Transparency (already solid).
+public struct LegibilityBacking: View {
+    public init() {}
+    public var body: some View {
+        if #available(macOS 26, *), !Theme.Accessibility.reduceTransparency {
+            Theme.Palette.legibleBacking
+        } else {
+            Color.clear
+        }
     }
 }
 

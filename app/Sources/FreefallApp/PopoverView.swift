@@ -132,11 +132,14 @@ struct PopoverView: View {
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
-    /// What streams, and to whom, while connected.
+    /// What streams, and to whom, while connected; that nothing is sent otherwise.
     var sending: some View {
-        HStack(spacing: 6) {
-            Circle().fill(P.canopy).frame(width: 6, height: 6)
-            Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).lineLimit(2)
+        let connected = state.status == .connected
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Circle().fill(connected ? P.canopy : P.ink3).frame(width: 6, height: 6)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
+            Text(connected ? state.sendingText : "Not sending anything.").font(T.callout).foregroundStyle(P.ink2)
+                .lineLimit(2)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
@@ -260,10 +263,14 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 7) {
             liveToggle.padding(.bottom, 3)
             ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
+            // Two lines are kept for every mode's note: notes of one and two
+            // lines resized the popover on each switch, and the segments
+            // moved away from the pointer that had just clicked them.
             Text(BrainLaunch.provider(named: state.provider).scripted && state.mode != .guide
                  ? "The Demo model always runs as a dry run (or Guide): it plans and clicks nothing."
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
-                .animation(Theme.Motion.snappy, value: state.mode)
+                .lineLimit(2, reservesSpace: true)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 

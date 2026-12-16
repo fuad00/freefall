@@ -6,7 +6,7 @@ import uuid
 from contextlib import suppress
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -58,31 +58,87 @@ def crop_png(frame, a):
 READS_ITS_FRAME = frozenset({"inspect"})
 
 
-def stale(cmd, frame, latest, now):
+# Stale-target check. A coordinate line is written against the turn's frame;
+# by the time it is dispatched (often seconds later: the model's thinking and
+# streaming) the screen may have moved on. The check drops a line only when
+# the screen around its target changed in a way the model did not see:
+#
+# - STALE_AFTER_S: younger frames are trusted as they are.
+# - A change counts when the box's mean RGB difference exceeds STALE_MEAN
+#   (a scrim, a dialog, a page) or a 9 x 9 local average exceeds STALE_PEAK
+#   (a changed label, a small badge); JPEG re-encoding and a 1 px blinking
+#   caret stay below both. It was an exact byte comparison, which nearly
+#   any animated pixel failed. The two thresholds follow #181.
+# - Motion: when the target was already moving in the frames up to the
+#   turn's own (a game, a video, an animated background, a spinner), every
+#   later frame differs there too, so waiting for a fresher one can never
+#   succeed: the line was refused turn after turn until max_turns. A change
+#   there is then the motion the model already saw, not a new screen.
+#   MOTION_WINDOW_S bounds how old those earlier frames may be.
+STALE_AFTER_S = 1.5
+STALE_MEAN = 18.0
+STALE_PEAK = 36.0
+STALE_RADIUS = 8
+MOTION_WINDOW_S = 3.0
+
+
+def _boxes(cmd, point):
+    """The 17 x 17 px around the target, and around a drag's end point: the
+    places the line acts on. Averaged over a drag's whole span, a change at
+    either end would be lost in it."""
+    r = STALE_RADIUS
+    ends = {(point["x"], point["y"]), (cmd.args.get("x2", point["x"]), cmd.args.get("y2", point["y"]))}
+    return [(x - r, y - r, x + r + 1, y + r + 1) for x, y in sorted(ends)]
+
+
+def _rgb(f, box):
+    with Image.open(BytesIO(f.jpeg)) as im:
+        return im.convert("RGB").crop(box)
+
+
+def changed_near(a, b, box) -> bool:
+    """Did the picture inside `box` change between frames `a` and `b`, beyond
+    JPEG noise and a blinking caret?"""
+    if a.jpeg == b.jpeg:
+        return False
+    ra, rb = _rgb(a, box), _rgb(b, box)
+    if ra.size != rb.size or not ra.width or not ra.height:
+        return True
+    diff = ImageChops.difference(ra, rb)
+    if max(ImageStat.Stat(diff).mean) > STALE_MEAN:
+        return True
+    return max(hi for _, hi in diff.filter(ImageFilter.BoxBlur(4)).getextrema()) > STALE_PEAK
+
+
+def _same_geometry(a, b) -> bool:
+    return (a.width, a.height, a.meta.get("display")) == (b.width, b.height, b.meta.get("display"))
+
+
+def moving(frame, earlier, box) -> bool:
+    """True when `box` changed beyond noise between each pair of the frames
+    just before `frame` (newest last, at least two pairs within
+    MOTION_WINDOW_S): the target was already in motion when the model looked."""
+    chain = [f for f in earlier if f.t < frame.t and frame.t - f.t <= MOTION_WINDOW_S and _same_geometry(f, frame)]
+    chain = chain[-2:] + [frame]
+    if len(chain) < 3:
+        return False
+    return all(changed_near(a, b, box) for a, b in zip(chain, chain[1:]))
+
+
+def stale(cmd, frame, latest, now, earlier=()):
+    """True when `cmd`, written against `frame`, should not run on `latest`.
+    `earlier` are the kept frames before `frame` (oldest first), for the
+    motion test; without them a change beyond noise is always stale."""
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     if cmd.verb in READS_ITS_FRAME:
         return False  # posts no input; its zoom comes from the turn's own frame (public #938)
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame or now - frame.t <= STALE_AFTER_S:
         return False
-    if (frame.width, frame.height, frame.meta.get("display")) != (
-        latest.width,
-        latest.height,
-        latest.meta.get("display"),
-    ):
+    if not _same_geometry(frame, latest):
         return True
-    if frame.jpeg == latest.jpeg:
-        return False
-    x, y = point["x"], point["y"]
-    u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
-
-    def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
-
-    return pixels(frame) != pixels(latest)
+    return any(changed_near(frame, latest, box) and not moving(frame, earlier, box) for box in _boxes(cmd, point))
 
 
 def _reported_name(name: str) -> str:
@@ -252,7 +308,8 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        earlier = [f for f in s.ring.latest(s.ring.size) if f.seq < frame.seq]
+        if stale(cmd, frame, s.ring.newest(), s.clock.now(), earlier):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
