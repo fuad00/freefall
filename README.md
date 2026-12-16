@@ -154,6 +154,63 @@ freefall run --voice-file hola.wav --stt whisper-local --stt-language es   # voi
 freefall replay runs/                                                  # timing table of the last run
 ```
 
+### Local GigaAM v4
+
+GigaAM v4 recognizes Russian and English locally. `--stt gigaam:v4` uses a
+sherpa-onnx offline transducer export: each partial request decodes a snapshot
+of the recording. `--stt gigaam:v4-stream` uses the official streaming ONNX
+encoder with persistent frontend, encoder and RNN-T decoder caches. Incoming
+audio is processed once, with continuous resampling to 16 kHz and a final flush
+at utterance end. Both modes keep audio local and refuse cloud Live mode; the
+recognized request can still go to your chosen planner.
+
+For offline mode, install `pip install -e ".[gigaam]"` and set
+`FREEFALL_GIGAAM_DIR` to a local sherpa GigaAM v4 export containing
+`encoder.int8.onnx`, `decoder.onnx`, `joiner.onnx`, and `tokens.txt`.
+The default directory is `~/.cache/freefall/gigaam-v4`.
+
+Streaming mode is experimental: install `pip install -e ".[gigaam-stream]"`
+and set `FREEFALL_GIGAAM_STREAM_DIR` to a directory containing one official
+fixed-context v4 RNN-T ONNX export. The runtime reads `streaming.json` (or the
+single generated `v4_rnnt_<context>ms.streaming.json` manifest), its frontend and step
+graphs (including external weights), the matching e2e decoder/joint graphs,
+and `v4_rnnt_<context>ms_e2e_tokenizer.model`. Use only a trusted export because
+ONNX Runtime may load external weight sidecars referenced inside a graph.
+Offline sherpa graphs cannot be used in this mode.
+No weights are bundled or downloaded by Freefall. Exporting the model requires
+the upstream conversion tools in a separate environment with enough RAM and
+disk space; Freefall's inference environment does not need PyTorch or GigaAM's
+Python package. The export contract is pinned to
+[GigaAM commit 323ca698](https://github.com/salute-developers/GigaAM/tree/323ca6982c2238f9a7dd728e769dce09e1bcb908).
+In that conversion environment:
+
+```python
+import gigaam
+
+model = gigaam.load_model("v4_rnnt", device="cpu", fp16_encoder=False,
+                          streaming=True, future_context_ms=640)
+model.to_onnx("gigaam-v4-stream", dynamic_context=False)
+```
+
+Then, in the Freefall environment:
+
+```bash
+export FREEFALL_GIGAAM_STREAM_DIR=/path/to/gigaam-v4-stream
+freefall run --voice-file command.wav --stt gigaam:v4-stream --decider local
+freefall serve --stt gigaam:v4-stream --decider local
+```
+
+Offline tests cover chunk ordering, cancellation, cache and final-flush
+contracts against fake ONNX sessions.
+Real-weight recognition quality and NumPy frontend parity still need a speech
+smoke test against this export before production use. These checks do not
+establish accuracy for mixed Russian/English names.
+
+Exact Russian opening commands such as “Открой гитхаб десктоп” and “Запусти
+гугл хром” map known aliases to `GitHub Desktop` and `Google Chrome` in the
+instant command grammar. Dictated text, quotations and multi-step requests
+are not rewritten. These are command aliases, not a change to ASR vocabulary.
+
 ### Voice that stays on your Mac
 
 `--stt whisper-local` (in the app: Settings > Voice > "Voice stays on this Mac") turns speech into text on a Whisper server on this Mac. Freefall sends the audio only to a literal loopback address (127.0.0.1 or ::1), never follows a redirect, ignores proxy settings for this call and sends no key. Live mode is refused while it is on, because Live streams the microphone to its model. The text of your request still goes to the model you picked. No model is bundled; install the server once (tested with whisper.cpp v1.9.5, commit `d1be6fde11ac6e0407606b4e42fe72d34add8037`):

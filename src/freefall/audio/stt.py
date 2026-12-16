@@ -8,9 +8,11 @@
                           loopback only: the audio never leaves the machine (README: Voice that stays on your Mac)
   openai-compatible:<model> a local or self-hosted server; the key is optional
   deepseek:asr            DeepSeek /v1/tools/asr (one model, up to 120 s per request;
-                          only when DeepSeek is the model, see cli.serve_notes)
+                           only when DeepSeek is the model, see cli.serve_notes)
+  gigaam:v4               local offline GigaAM v4 RNN-T via sherpa-onnx
+  gigaam:v4-stream        local stateful GigaAM v4 RNN-T via ONNX Runtime
   parakeet:v3, canary:180m-flash, whisper:small, whisper:turbo
-                          a speech model on this computer, no key (audio/local_speech.py)
+                           a speech model on this computer, no key (audio/local_speech.py)
   fake:<text>             returns fixed text (tests)
 
 `stt_language` (config, `--stt-language`) is an ISO 639-1 code such as "es"
@@ -378,14 +380,25 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    """True for local speech models, GigaAM or the loopback Whisper server.
+
+    Live mode streams the microphone to its model and is refused in that case.
+    """
+    return split_spec(config.stt)[0] in {LOCAL_VENDOR, "gigaam"} or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
     vendor, model = split_spec(spec)
+    if vendor == "gigaam":
+        if model == "v4-stream":
+            from .gigaam_stream import GigaAMStream
+
+            return GigaAMStream()
+        from .gigaam import GigaAM
+
+        if model != "v4":
+            raise ValueError("supported local STT: gigaam:v4 or gigaam:v4-stream")
+        return GigaAM()
     language = getattr(config, "stt_language", "")
     if vendor == "fake":
         return FakeSTT(model)

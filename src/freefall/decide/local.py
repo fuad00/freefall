@@ -11,6 +11,7 @@ import unicodedata
 import time
 from typing import Sequence
 
+from ..instant import russian_navigation
 from ..types import Frame
 from .base import Answer, Question
 
@@ -30,7 +31,9 @@ RISKY = re.compile(
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
-    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order))\b",
+    r"cancel(?:s|ing|ling)?\s+(?:my\s+|the\s+|your\s+)?(?:subscriptions?|membership|plan|account|order)|"
+    r"удалить|отправить|оплатить|купить|опубликовать|парол[ьяеи]|"
+    r"переведи(?:те)?\s+деньги|(?:удали|отправь|перешли|оплати|купи|опубликуй)(?:те)?)\b",
     re.I,
 )
 # Button names that back out of a dialog. A button in a dialog whose text is
@@ -47,6 +50,12 @@ MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|for
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"
     r"can you|could you|please|help me|let'?s|freefall)\b",
+    re.I,
+)
+# Require a command at the start, not a quoted instruction in background speech.
+RU_COMMAND = re.compile(
+    r"^\s*(?:пожалуйста[,\s]+)?(?:открой|закрой|найди|покажи|нажми|прокрути|"
+    r"запусти|введи|напиши|перейди|останови)(?:те)?\b",
     re.I,
 )
 
@@ -95,8 +104,7 @@ _IMPERATIVE_WORDS = (
     "abre|abrir|busca|buscar|haz clic|pulsa|escribe|muestra|cierra|encuentra|por favor|"  # es
     "ouvre|ouvrir|cherche|écris|montre|va sur|ferme|trouve|s'il te plaît|s'il vous plaît|"  # fr
     "öffne|öffnen|suche|klick|klicke|tippe|schreib|schreibe|zeig|zeige|geh zu|schließe|finde|bitte|"  # de
-    "abra|pesquise|busque|digite|escreva|mostre|vá para|feche|encontre|"  # pt
-    "открой|найди|нажми|напиши|введи|покажи|перейди|закрой|пожалуйста"  # ru
+    "abra|pesquise|busque|digite|escreva|mostre|vá para|feche|encontre"  # pt
 )
 IMPERATIVE_I18N = re.compile(rf"\b({_IMPERATIVE_WORDS})\b", re.I)
 IMPERATIVE_I18N_PLAIN = re.compile(
@@ -211,7 +219,15 @@ def risky(text: str) -> bool:
 
 
 def imperative(text: str) -> bool:
-    return bool(IMPERATIVE.search(text) or IMPERATIVE_I18N.search(text) or IMPERATIVE_I18N_PLAIN.search(text))
+    # Russian is matched separately at the command start so quoted instructions
+    # in otherwise ordinary text are not treated as addressed to the agent.
+    return bool(
+        IMPERATIVE.search(text)
+        or IMPERATIVE_I18N.search(text)
+        or IMPERATIVE_I18N_PLAIN.search(text)
+        or RU_COMMAND.match(text)
+        or russian_navigation(text)
+    )
 
 
 def risk_level(text: str, levels: int = 5) -> float:

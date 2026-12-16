@@ -1,4 +1,4 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands: a small grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
@@ -45,6 +45,44 @@ MAX_NOTCHES = 30
 MAX_OPEN_CHARS = 60
 PAGE_FRACTION = 0.85  # a page: this much of the frame height, so a little context stays
 MAX_PAGES = 10
+
+# Whole phrases only. Never translate a dictation payload or part of a task.
+_RU_NAVIGATION = {
+    "следующая вкладка": "next tab",
+    "предыдущая вкладка": "previous tab",
+    "прокрути вверх": "scroll up",
+    "прокрути вниз": "scroll down",
+    "прокрутим вверх": "scroll up",
+    "прокрутим вниз": "scroll down",
+    "увеличь масштаб": "zoom in",
+    "уменьши масштаб": "zoom out",
+}
+
+# Exact, command-only aliases for common application names as GigaAM may hear
+# them in Russian speech. These are applied only after an explicit open/launch
+# verb; dictated text and quoted content are never rewritten.
+_RU_APP_ALIASES = {
+    "гитхаб десктоп": "GitHub Desktop",
+    "гитхабдесктоп": "GitHub Desktop",
+    "гугл хром": "Google Chrome",
+    "гугл браузер": "Google Chrome",
+    "вижуал студио код": "Visual Studio Code",
+    "вс код": "Visual Studio Code",
+    "телеграм": "Telegram",
+    "телеграмм": "Telegram",
+    "сафари": "Safari",
+    "файрфокс": "Firefox",
+    "файерфокс": "Firefox",
+    "фигма": "Figma",
+    "дискорд": "Discord",
+    "спотифай": "Spotify",
+}
+_RU_OPEN = re.compile(r"^(?:открой|откройте|запусти|запустите)\s+(.+)$", re.I)
+
+
+def russian_navigation(text: str) -> str | None:
+    return _RU_NAVIGATION.get(text.strip().rstrip(" .!").lower())
+
 
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(
@@ -217,6 +255,17 @@ def match(
     s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:
         return None
+    # Only a whole Russian imperative with a known app alias is canonicalized.
+    # In particular, don't run this over `type`, dictation, or planner requests.
+    ru_open = _RU_OPEN.fullmatch(s)
+    if ru_open:
+        app = ru_open.group(1).strip().lower()
+        canonical = _RU_APP_ALIASES.get(app)
+        if canonical:
+            return Intent("open", text=canonical)
+        if app in {name.lower() for name in _RU_APP_ALIASES.values()}:
+            return Intent("open", text=ru_open.group(1).strip())
+    s = russian_navigation(s) or s
     low = s.lower()
     # Split the verb on any whitespace run, not just a literal space: pasted
     # or dictated text may carry a tab or nonbreaking space after the verb

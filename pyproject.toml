@@ -77,6 +77,15 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
+# Local GigaAM v4 inference and vectorized PCM16 to float32 conversion.
+# NumPy matches local-stt so the optional backends can be installed together.
+# Keep the original NumPy pin for the supported Python 3.11 environment.
+gigaam = ["sherpa-onnx==2.0.4", "numpy==2.3.5; python_version < '3.12'",
+          "numpy==2.5.5; python_version >= '3.12'"]
+# Stateful ONNX encoder/decoder, SentencePiece tokens and continuous resampling.
+# Kept separate from offline sherpa inference; no torch or provider SDK.
+gigaam-stream = ["numpy==2.3.5; python_version < '3.12'", "numpy==2.5.5; python_version >= '3.12'",
+                 "onnxruntime==1.23.2", "sentencepiece==0.2.1", "soxr==1.0.0"]
 # On-device speech-to-text (audio/local_speech.py), about 121 MB. Not in the
 # default dependencies: Freefall.dmg's brain ships with these pins (hashed in
 # scripts/brain-lock.txt) and install.sh adds them on Python 3.12 or 3.13.
