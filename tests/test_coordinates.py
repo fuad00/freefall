@@ -190,6 +190,7 @@ def test_provider_conventions():
 @pytest.mark.parametrize(
     "spec,space",
     [
+        ("openai-compatible:qwen4-uncensored", NORM1000),
         ("ollama:qwen3-vl:4b-instruct", NORM1000),
         ("lmstudio:Qwen/Qwen3-VL-8B-Instruct-GGUF", NORM1000),
         ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
@@ -258,3 +259,11 @@ def test_brain_executes_grid_lines_in_frame_pixels(w, h, line, expected):
     ctx2 = provider.calls[1]["messages"][1].content
     assert f"{line} (ok, simulated)" in ctx2 and expected not in ctx2
     assert "0-1000 grid" in provider.calls[0]["messages"][0].content
+
+
+def test_custom_qwen_converts_a_grid_click_once():
+    provider = get_provider("openai-compatible:qwen4-uncensored", Config())
+    space = coordinate_space(provider, "auto")
+    (click,) = parse_all("click 647 192 left\n", width=1280, height=800, space=space)
+    assert isinstance(click, Command)
+    assert (click.args["x"], click.args["y"]) == (828, 153)
