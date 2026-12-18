@@ -290,8 +290,9 @@ class _Utterance:
 
         self.model = model
         manifest = model.manifest
-        self.chunk_frames = manifest["future_context_ms"] // manifest["frame_shift_ms"]
-        self.mel_packet = manifest["subsampling_factor"] * self.chunk_frames
+        # Official exports serialize the validated frame shift as 40.0.
+        self.chunk_frames = int(manifest["future_context_ms"] // manifest["frame_shift_ms"])
+        self.mel_packet = _SUBSAMPLING * self.chunk_frames
         self.front_cache = [
             np.zeros(spec["shape"], dtype=_np_dtype(spec["dtype"])) for spec in manifest["frontend"].get("states", [])
         ]

@@ -1,4 +1,5 @@
 """Local bilingual GigaAM v4 RNN-T. No model downloads or network fallback."""
+
 from __future__ import annotations
 
 import asyncio
@@ -9,8 +10,10 @@ from importlib.util import find_spec
 from pathlib import Path
 
 FILES = {
-    "encoder": "encoder.int8.onnx", "decoder": "decoder.onnx",
-    "joiner": "joiner.onnx", "tokens": "tokens.txt",
+    "encoder": "encoder.int8.onnx",
+    "decoder": "decoder.onnx",
+    "joiner": "joiner.onnx",
+    "tokens": "tokens.txt",
 }
 
 
@@ -49,7 +52,10 @@ class GigaAM:
             if self._recognizer is None:
                 self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
                     **self._paths,
-                    model_type="nemo_transducer", sample_rate=16000, feature_dim=64, num_threads=4,
+                    model_type="nemo_transducer",
+                    sample_rate=16000,
+                    feature_dim=64,
+                    num_threads=4,
                 )
             samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
             samples *= 1.0 / 32768

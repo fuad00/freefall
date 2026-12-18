@@ -93,7 +93,7 @@ def test_official_fixed_context_export_splits_and_flushes_final_packet(monkeypat
                 "future_context_ms": 160,
                 "batched": False,
                 "subsampling_factor": 4,
-                "frame_shift_ms": 40,
+                "frame_shift_ms": 40.0,
                 "encoder_dim": 768,
                 "frontend": {"file": graph_names["frontend"], "states": []},
                 "step": {"file": graph_names["step"]},
