@@ -294,8 +294,17 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            preload = None
+            if cfg.pointer == "deixis:local":
+                from ..point.deixis import resident, warmup
+
+                preload = asyncio.create_task(warmup(cfg.pointer_max_seconds))
             try:
                 await asyncio.Future()
             finally:
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()
+                if preload is not None:
+                    preload.cancel()
+                    await asyncio.gather(preload, return_exceptions=True)
+                    await resident.close()

@@ -1,5 +1,6 @@
-"""One local Deixis 4B call per target. No network or persistent screenshot."""
+"""Resident Deixis 4B over a private Unix socket."""
 import asyncio
+import base64
 import io
 import json
 import re
@@ -8,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import httpx
 from PIL import Image, ImageChops
 
 from .dexter import PointerError, PointResult
@@ -15,41 +17,117 @@ from .dexter import PointerError, PointResult
 
 def local_files():
     root = Path.home() / "Library/Application Support/Freefall/Deixis"
-    files = root / "runtime/llama-mtmd-cli", root / "Deixis-4B-Q8_0.gguf", root / "mmproj-Deixis-4B-F16.gguf"
+    files = root / "runtime/llama-server", root / "Deixis-4B-Q8_0.gguf", root / "mmproj-Deixis-4B-F16.gguf"
     for path in files:
         if not path.is_file():
             raise PointerError(f"Missing Deixis 4B file: {path.name}")
     return files
 
 
-async def local_click(instruction, jpeg, timeout):
-    binary, model, projector = local_files()
-    if re.match(r"(?i)^(drag|scroll|move)\b", instruction.strip()):
-        raise PointerError("local Deixis supports clicks only")
-    with tempfile.TemporaryDirectory(prefix="freefall-point-") as folder:
-        image = Path(folder) / "frame.jpg"
-        image.write_bytes(jpeg)
-        prompt = Path(folder) / "prompt.txt"
-        prompt.write_text(
-            "Localize an element on the GUI image according to the provided target and output "
-            'a click position. Output only JSON {"x": integer, "y": integer} on a 0 to 1000 grid '
-            'or {"not_found": true} if missing. Your target is: ' + instruction
-        )
-        proc = await asyncio.create_subprocess_exec(
-            str(binary), "-m", str(model), "--mmproj", str(projector), "-f", str(prompt),
-            "--image", str(image), "-n", "64", "-c", "4096", "--temp", "0",
-            env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "TMPDIR": tempfile.gettempdir()},
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+class Resident:
+    """One serialized local model per brain, including across session reconnects."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.proc = None
+        self.client = None
+
+    async def close(self):
+        if self.proc is not None:
+            self.proc.stdin.close()
+            await self.proc.wait()
+            self.proc = None
+        if self.client is not None:
+            await self.client.aclose()
+            self.client = None
+
+    async def ready(self):
+        if self.proc is not None and self.proc.returncode is None and self.client is not None:
+            return
+        await self.close()
+        binary, model, projector = local_files()
+        start = time.monotonic()
+        # Short path for macOS sun_path. The supervisor owns cleanup.
+        directory = tempfile.mkdtemp(prefix="ff-point-", dir="/tmp")
+        socket = str(Path(directory) / "model.sock")
+        try:
+            self.proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", str(Path(__file__).with_name("_resident.py")), directory,
+                str(binary), "--host", socket, "-m", str(model), "--mmproj", str(projector),
+                "-c", "4096", "-np", "1", "--no-webui", "--no-slots", "--no-cache-prompt",
+                "--cache-ram", "0", "--log-disable",
+                env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "TMPDIR": tempfile.gettempdir()},
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+            )
+        except BaseException:
+            Path(directory).rmdir()
+            raise
+        client = httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(uds=socket), base_url="http://localhost", trust_env=False, timeout=None
         )
         try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-        if proc.returncode:
-            raise PointerError(f"local Deixis exited with {proc.returncode}")
-        return _local_reply(out)
+            while self.proc.returncode is None:
+                try:
+                    if (await client.get("/health")).status_code == 200:
+                        self.client = client
+                        print(f"Deixis 4B ready in {(time.monotonic()-start)*1000:.0f}ms", file=sys.stderr, flush=True)
+                        return
+                except httpx.TransportError:
+                    pass
+                await asyncio.sleep(.08)
+            raise PointerError("local Deixis exited during startup")
+        except BaseException:
+            await client.aclose()
+            await self.close()
+            raise
+
+    async def infer(self, prompt, jpeg):
+        async with self.lock:
+            await self.ready()
+            content = [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
+                {"type": "text", "text": prompt},
+            ]
+            try:
+                response = await self.client.post("/v1/chat/completions", json={
+                    "messages": [{"role": "user", "content": content}], "temperature": 0, "max_tokens": 64,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                })
+                response.raise_for_status()
+                reply = response.json()["choices"][0]["message"]["content"]
+                if not isinstance(reply, str):
+                    raise ValueError
+            except httpx.TransportError as exc:
+                await self.close()
+                raise PointerError("lost local Deixis connection") from exc
+            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+                raise PointerError("local Deixis inference failed") from exc
+            return _local_reply(reply.encode())
+
+
+resident = Resident()
+
+
+async def warmup(timeout):
+    try:
+        async with asyncio.timeout(timeout):
+            async with resident.lock:
+                await resident.ready()
+    except (PointerError, OSError, TimeoutError) as exc:
+        print(f"Deixis 4B preload failed: {exc!s}", file=sys.stderr, flush=True)
+
+
+async def local_click(instruction, jpeg, timeout):
+    if re.match(r"(?i)^(drag|scroll|move)\b", instruction.strip()):
+        raise PointerError("local Deixis supports clicks only")
+    prompt = (
+        "Localize an element on the GUI image according to the provided target and output "
+        'a click position. Output only JSON {"x": integer, "y": integer} on a 0 to 1000 grid '
+        'or {"not_found": true} if missing. Your target is: ' + instruction
+    )
+    async with asyncio.timeout(timeout):
+        return await resident.infer(prompt, jpeg)
 
 
 def _local_reply(out: bytes) -> dict:
