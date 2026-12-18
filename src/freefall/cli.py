@@ -645,6 +645,11 @@ def pointer_check(cfg: Config, probe=None) -> tuple[str, str | None]:
     from .point.dexter import probe as dexter_probe
 
     try:
+        if cfg.pointer == "deixis:local":
+            from .point.deixis import local_files
+
+            local_files()
+            return "local Deixis 4B", None
         url = pointer_url(cfg.pointer, cfg)
     except PointerError as exc:
         return f"MISCONFIGURED: {exc}", f"The pointer lane is on but {exc}."
@@ -1567,7 +1572,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--stt-language", metavar="CODE", help=STT_LANGUAGE_HELP)
     serve.add_argument("--runs-dir", help="write a JSONL timing log per app session here (local only)")
-    serve.add_argument("--pointer", help="pointer lane for `point` lines: dexter or dexter:ws://host:port/ws")
+    serve.add_argument("--pointer", help="pointer lane for `point` lines: deixis:local, dexter or dexter:ws://host:port/ws")
     serve.add_argument(
         "--only-named-hosted",
         action="store_true",
@@ -1842,7 +1847,7 @@ def cmd_serve(args):
         try:
             print(
                 f"pointer lane: {cfg.pointer} at {pointer_url(cfg.pointer, cfg)} "
-                "(used only by clients with a target app)",
+                + ("(Deixis 4B on device)" if cfg.pointer == "deixis:local" else "(used only by clients with a target app)"),
                 flush=True,
             )
         except PointerError as exc:

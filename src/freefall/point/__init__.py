@@ -35,6 +35,8 @@ class Pointer(Protocol):
 
 
 def pointer_url(spec: str, cfg: Config) -> str:
+    if spec == "deixis:local":
+        return "local"
     vendor, rest = split_spec(spec)
     if vendor != "dexter":
         raise PointerError(f"unknown pointer {spec!r} (use dexter or dexter:ws://host:port/ws)")
@@ -66,6 +68,10 @@ def guard_for(cfg: Config) -> Callable[[bytes], None] | None:
 def get_pointer(spec: str, cfg: Config) -> Pointer | None:
     if not spec or spec.strip().lower() in ("off", "none"):
         return None
+    if spec == "deixis:local":
+        from .deixis import DeixisPointer
+
+        return DeixisPointer(cfg.pointer_max_seconds, guard_for(cfg))
     from .. import __version__
 
     return DexterPointer(

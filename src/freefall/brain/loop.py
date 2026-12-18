@@ -60,7 +60,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import POINT_PROMPT, build_context, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -1819,6 +1819,15 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
+        grounded = getattr(self.pointer, "name", "") == "deixis:local" and not self.cfg.guide
+        if grounded:
+            prompt = prompt.replace(POINT_PROMPT, "") + (
+                '\nFor every mouse click use ONLY: point "Click the <visible label> <control> in the <location>"'
+                '\nDescribe a single target in English. Preserve its exact visible text. No numeric clicks.'
+                '\nUse Double click or Right click only when needed. End the turn after point.'
+                '\nCheck the next frame. If the requested click opened a dialog, do not click again '
+                'unless the task requires further action. Never use point for scrolling or dragging.'
+            )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -1892,6 +1901,8 @@ class Brain:
                     self._log("after_rejected", turn=turn, raw=p.raw)
                     skipped.append(p.raw)
                     continue
+                if grounded and isinstance(p, Command) and p.verb in ("click", "double"):
+                    p = Rejected(p.raw, 'Use point "Click the visible target" instead of numeric clicks.')
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
@@ -1916,7 +1927,7 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment, plan))
-                if p.verb == "done":
+                if p.verb == "done" or (grounded and p.verb == "point"):
                     done_queued = True
 
         guard = StreamGuard()
