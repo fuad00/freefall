@@ -8,6 +8,7 @@ from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
+
 from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
@@ -15,10 +16,12 @@ from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
+from ..ocr import same_screen
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
+from ..types import Frame
 
 
 def target(cmd, frame):
@@ -324,6 +327,7 @@ class WireSink(Executor):
         # Set when a scripted planner drives this sink: its lines never leave dry-run.
         self.scripted = scripted
         self.clipboard_said = False
+        self.ocr_frame: Frame | None = None
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
@@ -340,7 +344,10 @@ class WireSink(Executor):
             await s.emit("say", text=cmd.args["text"])
         if cmd.verb == "task":
             await s.publish_tasks()
+        ocr_click = self.ocr_frame is not None and cmd.verb in ("click", "double")
         if s.local:
+            if ocr_click and not same_screen(self.ocr_frame, s.ring.newest()):
+                return ExecResult(cmd, error="stale_target")
             s.sent_cmd_id = s.cmd_id  # runs here, in the brain: not withdrawn
             res = await super().execute(cmd, frame)
             if cmd.verb == "scroll" and res.error is None:
@@ -386,6 +393,9 @@ class WireSink(Executor):
             # A hold can arrive during the gate, confirmation or label. Even
             # after recovery this line still belongs to its pre-hold frame.
             return ExecResult(cmd, error=s.held_message())
+        # A safety check or confirmation can outlive the OCR capture.
+        if ocr_click and not same_screen(self.ocr_frame, s.ring.newest()):
+            return ExecResult(cmd, error="stale_target")
         s.sent_cmd_id = s.cmd_id
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
         if not reply or reply.get("ok") is not True:
@@ -469,8 +479,10 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    executor: WireSink
     recording: Recording | None = None
     _recoveries = 0
+    _ocr_label = ""
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
 
     def __init__(self, *args, **kwargs):
@@ -710,8 +722,20 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    def _plan(self, cmd):
+        plan = super()._plan(cmd)
+        if self._ocr_label and cmd.verb in ("click", "double"):
+            # Use the observed label for the same risk floor as a named AX control.
+            plan["targets"].append({"title": self._ocr_label})
+        return plan
+
+    async def raw(self, lines, *, ocr_target: tuple[Frame, str] | None = None):
         frame = self.ring.newest()
+        if ocr_target is not None:
+            expected, _ = ocr_target
+            if not same_screen(expected, frame):
+                return ["click (error: stale_target)"]
+            frame = expected
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
@@ -724,6 +748,8 @@ class SessionBrain(Brain):
         # Keys an earlier act holds down turn these lines into chords, as in a turn.
         self._planned_held = set(self.gate.held)
         with self.acting():
+            if ocr_target is not None:
+                self.executor.ocr_frame, self._ocr_label = ocr_target
             try:
                 for i, cmd in enumerate(commands, 1):
                     if self.elements:
@@ -744,6 +770,9 @@ class SessionBrain(Brain):
             finally:
                 # MCP act, Live act and Insert end here, and the caller then goes
                 # back to Listening: never leave the mouse button down.
+                if ocr_target is not None:
+                    self._ocr_label = ""
+                    self.executor.ocr_frame = None
                 await self._let_go_bounded("direct commands ended")
         return self.confirmed
 

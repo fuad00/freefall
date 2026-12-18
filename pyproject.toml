@@ -72,6 +72,9 @@ dependencies = [
   "pyobjc-framework-CoreMedia==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-CoreAudio==13.1; sys_platform == 'darwin'",
   "pyobjc-framework-CoreText==13.1; sys_platform == 'darwin'",
+  # On-device text recognition for Live target lookup. Vision imports CoreML.
+  "pyobjc-framework-Vision==13.1; sys_platform == 'darwin'",
+  "pyobjc-framework-CoreML==13.1; sys_platform == 'darwin'",
 ]
 
 [project.optional-dependencies]

@@ -2,7 +2,8 @@
 
 Order, cheapest first:
 1. the accessibility tree from the client (zero model cost, a few ms);
-2. a grounding model on the newest frame (configurable: Gemini computer use,
+2. on-device screen text recognition on macOS;
+3. a grounding model on the newest frame (configurable: Gemini computer use,
    any vision model through a provider spec, or a local MLX/LM Studio server
    through `openai-compatible:` / `lmstudio:`).
 
@@ -17,10 +18,12 @@ import re
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
+from weakref import ReferenceType, ref
 
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
+from ..ocr import VisionText, same_screen
 from ..providers.base import Message
 from ..types import Frame
 
@@ -114,10 +117,11 @@ class Found:
     x: int
     y: int
     label: str
-    via: str  # "ax" | "grounder:<name>"
+    via: str  # "ax" | "ax+choice" | "ocr" | "grounder:<name>"
     ms: float
     score: float = 1.0
     role: str = ""
+    ocr_frame: ReferenceType[Frame] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
@@ -253,7 +257,7 @@ AX_POLL_S = 0.25
 
 class Resolver:
     """Tiers: AX fuzzy match (free, ms) -> a choice question over the numbered
-    AX table (Decisions API, text only) -> pixel grounder on the frame."""
+    AX table (Decisions API, text only) -> local text -> pixel grounder on the frame."""
 
     def __init__(
         self,
@@ -265,15 +269,17 @@ class Resolver:
         *,
         elements: ElementStore | None = None,
         ring: FrameRing | None = None,
+        text: VisionText | None = None,
     ):
         self.ax_query = ax_query
         self.elements = elements
         self.ring = ring  # a changed frame wakes a pending AX retry
         self.grounder = grounder
+        self.text = text
         self.frame = frame
         self.chooser = chooser  # a Decider; None disables the choice tier
         self.max_choices = max_choices
-        self.stats = {"ax": 0, "ax_choice": 0, "grounder": 0, "miss": 0}
+        self.stats = {"ax": 0, "ax_choice": 0, "ocr": 0, "grounder": 0, "miss": 0}
 
     def _found(self, c: dict, via: str, t0: float, score: float) -> Found:
         return Found(
@@ -346,9 +352,9 @@ class Resolver:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def find(self, target: str, *, wait_s: float = 1.5) -> Found | None:
+    async def find(self, target: str, *, wait_s: float = 1.5, use_text: bool = True) -> Found | None:
         """AX first (retrying briefly: the element may be about to appear),
-        then the grounder."""
+        followed by local text recognition and the grounder."""
         t0 = time.perf_counter()
         deadline = t0 + wait_s
         cands: list[dict] | None = None
@@ -374,6 +380,21 @@ class Resolver:
                 self.stats["ax_choice"] += 1
                 return self._found(c, "ax+choice", t0, 0.8)
         frame = self.frame()
+        if use_text and self.text is not None and frame is not None:
+            label = await self.text.find(target, frame)
+            latest = self.frame()
+            if label is not None and latest is not None and same_screen(frame, latest):
+                self.stats["ocr"] += 1
+                return Found(
+                    label.x,
+                    label.y,
+                    label.text,
+                    "ocr",
+                    (time.perf_counter() - t0) * 1000,
+                    label.confidence,
+                    ocr_frame=ref(latest),
+                )
+            frame = latest
         if self.grounder is not None and frame is not None:
             try:
                 async with asyncio.timeout(15):

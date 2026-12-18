@@ -592,6 +592,7 @@ SMOKE_IMPORTS = (
     "Quartz",
     "AppKit",
     "ScreenCaptureKit",
+    "Vision",
     "mcp",
     "cryptography",
     "pydantic_core",
