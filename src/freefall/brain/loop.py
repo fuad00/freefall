@@ -1956,7 +1956,7 @@ class Brain:
         fast_text: str | None = None
         self.visible_hit = None
         if self.screen_query and grounded and not table and turn == 1 and not had_extra and not self.cfg.dry_run:
-            from .visible import screen_table
+            from .visible import revalidate, screen_table
             from ..ocr import same_screen
 
             targets = await screen_table(self.task, frame, self.screen_query)
@@ -1968,9 +1968,10 @@ class Brain:
                 )
                 candidate = await self._try_ax_fast_path(compact, targets, frame)
                 selected = re.fullmatch(r"press #(\d+)", (candidate or "").strip())
-                if selected and same_screen(frame, self.ring.newest()):
-                    entry = targets[int(selected[1])]
-                    self.visible_hit = (frame, entry["hit"])
+                latest = self.ring.newest()
+                entry = targets.get(int(selected[1])) if selected else None
+                if entry and await revalidate(frame, latest, entry["hit"]) and same_screen(latest, self.ring.newest()):
+                    self.visible_hit = (latest, entry["hit"])
                     fast_text = "point " + quote("Click " + entry["title"]) + "\n"
                     print(f"AX fast path via Vision + {entry['role']}", file=sys.stderr, flush=True)
                 else:
@@ -2455,6 +2456,28 @@ class Brain:
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    async def _night_review(self):
+        frame = self.ring.newest()
+        if (frame is None or self._last_dispatch_t is None or frame.t <= self._last_dispatch_t
+                or self._frames_held_now() or not self._click_review):
+            return None
+        try:
+            async with asyncio.timeout(3):
+                answers = await self.watcher.decide(
+                    [dq.step_done()],
+                    text=f"Task: {self.task}\nAction: {self._click_review.instruction}\n"
+                         "Expected effect: all requested steps are complete on the current screen.",
+                    images=[frame],
+                )
+            value = answers[0].probability
+            print(f"NightWatch step_done={value:.4f} in {answers[0].latency_ms:.0f}ms", file=sys.stderr, flush=True)
+            if (value >= .99 and not self.interrupted.is_set() and not self.killswitch.stopped
+                    and not self._frames_held_now() and self.ring.newest().jpeg == frame.jpeg):
+                return value
+        except Exception as exc:
+            print(f"NightWatch fallback: {type(exc).__name__}", file=sys.stderr, flush=True)
+        return None
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
         if self._frames_held_now():
@@ -2570,7 +2593,11 @@ class Brain:
                 break
             turn += 1
             early = None
-            if (
+            if (self._review_click and self.watcher and self.watcher.ready and not self.cfg.dry_run
+                    and not self._refused_turn and self.cfg.early_done_threshold is not None):
+                self._hold = asyncio.Event()
+                early = asyncio.create_task(self._night_review())
+            elif (
                 self._turn_mutated
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
@@ -2582,6 +2609,7 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
+            self._review_click = False
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -2745,26 +2773,8 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             unchanged = await self._settle()
-            if self._review_click:
+            if unchanged:
                 self._review_click = False
-                if self.watcher and self.watcher.ready and self._click_review and not unchanged and not self._frames_held_now():
-                    current = self.ring.newest()
-                    if current is not None and self._last_dispatch_t is not None and current.t > self._last_dispatch_t:
-                        try:
-                            async with asyncio.timeout(3):
-                                answers = await self.watcher.decide(
-                                    [dq.step_done()], text=f"Task: {self.task}\nExpected effect: all requested steps are complete.",
-                                    images=[current],
-                                )
-                            value = answers[0].probability
-                            print(f"NightWatch step_done={value:.4f} in {answers[0].latency_ms:.0f}ms", file=sys.stderr, flush=True)
-                            if (value >= .99 and not self.interrupted.is_set() and not self.killswitch.stopped
-                                    and not self._frames_held_now() and self.ring.newest().jpeg == current.jpeg):
-                                result.status, result.verified_p = "done", value
-                                result.summary = f"Verified on screen by NightWatch (p={value:.3f})"
-                                break
-                        except Exception as exc:
-                            print(f"NightWatch fallback: {type(exc).__name__}", file=sys.stderr, flush=True)
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
