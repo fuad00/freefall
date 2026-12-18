@@ -79,9 +79,19 @@ def enlarged_labels(frame):
     return read_labels(replace(frame, jpeg=data.getvalue()))
 
 
-async def revalidate(frame, latest, label):
-    """Re-read a changed screen. A moved, obscured or duplicated name cannot be reused."""
+def still_visible(frame, latest, label):
+    """Ignore animation outside the control, never a changed display, hold or label."""
+    from ..point.deixis import same_target
+
     if same_screen(frame, latest):
+        return True
+    if latest is None or any(frame.meta.get(k) != latest.meta.get(k) for k in ("display", "hold_generation")):
+        return False
+    return same_target(frame, latest, label.x, label.y)
+
+
+async def revalidate(frame, latest, label):
+    if still_visible(frame, latest, label):
         return True
     if (latest is None or frame.display != latest.display
             or (frame.width, frame.height) != (latest.width, latest.height)

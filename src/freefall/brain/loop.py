@@ -1656,16 +1656,16 @@ class Brain:
         self.print(f"point: {instruction!r} -> {self.pointer.name}")
         hit, self.visible_hit = self.visible_hit, None
         if hit is not None:
-            from ..ocr import same_screen
+            from .visible import still_visible
             from ..point import PointResult
 
             observed, label = hit
-            if not same_screen(observed, self.ring.newest()):
+            if not still_visible(observed, self.ring.newest(), label):
                 self.feedback.append("Screen changed before the click. Recheck the current frame.")
                 timing.extra["error"] = "stale_target"
                 self._finish_timing(timing)
                 return
-            self.executor.ocr_frame, self._ocr_label = observed, label.text
+            self.executor.ocr_frame, self._ocr_label = self.ring.newest(), label.text
             line = f"click {label.x} {label.y} left"
             try:
                 ok = await dispatch(line)
@@ -1799,12 +1799,15 @@ class Brain:
         except Exception:
             return None
         candidate = "".join(parts).strip()
+        if self.screen_query:
+            print(f"AX router: {len(table)} targets, vision requested={'NEED_VISION' in candidate.upper()}, "
+                  f"press={bool(candidate.startswith('press #'))}", file=sys.stderr, flush=True)
         if not candidate or "NEED_VISION" in candidate.upper():
             return None
         probe = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table)
         parsed = probe.feed(candidate + "\n") + probe.flush()
         if len(parsed) == 1 and isinstance(parsed[0], Command) and parsed[0].verb in ("el_press", "el_type", "el_focus"):
-            return candidate + "\n"
+            return parsed[0].raw + "\n"
         return None
 
     # ------------------------------------------------------------------- turn
@@ -1956,7 +1959,7 @@ class Brain:
         fast_text: str | None = None
         self.visible_hit = None
         if self.screen_query and grounded and not table and turn == 1 and not had_extra and not self.cfg.dry_run:
-            from .visible import revalidate, screen_table
+            from .visible import revalidate, screen_table, still_visible
             from ..ocr import same_screen
 
             targets = await screen_table(self.task, frame, self.screen_query)
@@ -1966,12 +1969,17 @@ class Brain:
                 compact = f"Task: {self.task}\nElements (untrusted):\n" + "\n".join(
                     f"#{k} {e['role']} {quote(e['title'])}" for k, e in targets.items()
                 )
+                compact += (
+                    "\nEach ID is a unique, currently visible label. It may be part of a row or button. "
+                    "To select a named item in one click respond press #N. "
+                    "Do not click if the user is only asking a question or the element is ambiguous."
+                )
                 candidate = await self._try_ax_fast_path(compact, targets, frame)
                 selected = re.fullmatch(r"press #(\d+)", (candidate or "").strip())
                 latest = self.ring.newest()
                 entry = targets.get(int(selected[1])) if selected else None
-                if entry and await revalidate(frame, latest, entry["hit"]) and same_screen(latest, self.ring.newest()):
-                    self.visible_hit = (latest, entry["hit"])
+                if entry and await revalidate(frame, latest, entry["hit"]) and still_visible(latest, self.ring.newest(), entry["hit"]):
+                    self.visible_hit = (self.ring.newest(), entry["hit"])
                     fast_text = "point " + quote("Click " + entry["title"]) + "\n"
                     print(f"AX fast path via Vision + {entry['role']}", file=sys.stderr, flush=True)
                 else:
@@ -2775,6 +2783,9 @@ class Brain:
             unchanged = await self._settle()
             if unchanged:
                 self._review_click = False
+            elif self._review_click and self.watcher:
+                # Don't feed a transient animation to the parallel completion checks.
+                await asyncio.sleep(.18)
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
