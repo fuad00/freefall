@@ -1027,6 +1027,7 @@ async def _run_async(args, cfg: Config) -> int:
             app_response_timeout_s=cfg.app_response_timeout_s,
             coordinate_space=cfg.coordinate_space,
             language=cfg.stt_language,
+            ax_fast_path=cfg.ax_fast_path,
             dry_run=not live,
             show_events=not args.quiet,
         ),

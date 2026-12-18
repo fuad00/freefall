@@ -229,6 +229,17 @@ DRAW_ELEMENT_PROMPT = """box #N "label"   circle #N   arrow #N "label"   step K 
                           (draw on element #N; it stays on the element when the window moves)
 """
 
+AX_FAST_PATH_PROMPT = """You are a strict local desktop router. Given the Task and Accessibility Elements (#N):
+1. ONLY if the exact target requested by the Task is explicitly listed in Elements (#N), output ONE line:
+   press #N
+   or
+   type #N "text"
+   or
+   focus #N
+2. In ALL other cases (if the target is NOT listed in Elements, or you are unsure, or visual inspection is needed), output ONLY the single word:
+   NEED_VISION
+Never guess an unrelated element. No explanations, no pipes, no markdown."""
+
 DRAW_VISIBLE_NOTE = """
 Your own drawings (orange outlines, arrows, numbered badges, labels and cards with a soft glow, and the answer card) appear in the screenshots so you can check them. They are not part of the app: never click them or read them as app content.
 """
