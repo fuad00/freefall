@@ -162,3 +162,16 @@ def test_apple_vision_finds_the_right_rendered_label():
     frame = Frame(buffer.getvalue(), image.width, image.height, 0)
     hit = match_label("the Export button", read_labels(frame))
     assert hit is not None and 480 < hit.x < 590 and 60 < hit.y < 100
+
+
+def test_visible_router_requires_complete_unique_labels():
+    from freefall.brain.visible import candidates
+    from freefall.ocr import Label
+
+    item = Label("Print", 49, 46, .93)
+    tree = [{"title": "Print", "x": 40, "y": 40, "w": 20, "h": 15, "role": "AXButton", "value": "private"}]
+    result = candidates("Click Print", [item], tree)
+    assert result[1]["role"] == "AXButton" and "private" not in str(result)
+    assert not candidates("Click Printer", [item], tree)
+    assert not candidates("Click Print", [item, Label("Print", 51, 70, .5)], tree)
+    assert not candidates("Click Print", [], tree)

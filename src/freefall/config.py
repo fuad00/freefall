@@ -98,6 +98,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "confirmations",
         "drive_allowed",
         "pointer",
+        "nightwatch_review",
+        "ax_fast_path",
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
@@ -215,6 +217,7 @@ class Config:
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
+    nightwatch_review: bool = False
     ax_fast_path: bool = False  # try a text-only AX element turn before sending the screenshot
 
     # safety

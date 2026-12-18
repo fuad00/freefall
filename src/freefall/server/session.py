@@ -1183,6 +1183,13 @@ class Session:
                 ax_fast_path=cfg.ax_fast_path,
             ),
         )
+        if planning and self.mode == "drive" and not self.local and self.cfg.pointer == "deixis:local":
+            if self.cfg.ax_fast_path and "ax.query" in self.capabilities and not self.target_app:
+                b.screen_query = self.ax_query
+            if self.cfg.nightwatch_review:
+                from ..decide.night_local import watcher
+
+                b.watcher = watcher
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
             b.hints.append(BACKGROUND_HINT)
         if planning and self.draw_notes:

@@ -43,13 +43,16 @@ class NightWatchDecider:
             # the newest frames, oldest first, as the model saw them in training (image 1 before image 2)
             "images": [f"data:{f.mime};base64,{f.b64()}" for f in list(images)[-MAX_IMAGES:]],
         }
+        try:
+            return systemone_answers(questions, await self.request(body), self.name, start)
+        except (ValueError, RecursionError):
+            raise MalformedDecision("NightWatch server sent no usable answers") from None
+
+    async def request(self, body):
         response = await client(self.base_url).post(f"{self.base_url}/systemone", json=body, timeout=10)
         if response.status_code >= 400:
             raise MalformedDecision(f"NightWatch server answered HTTP {response.status_code}")
-        try:
-            return systemone_answers(questions, response.json(), self.name, start)
-        except (ValueError, RecursionError):
-            raise MalformedDecision("NightWatch server sent no usable answers") from None
+        return response.json()
 
 
 def create(model, config):

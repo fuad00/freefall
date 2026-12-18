@@ -294,6 +294,11 @@ async def serve(host, port, cfg):
         else:
             control = await asyncio.start_unix_server(hub.control, path)
         async with control:
+            night = None
+            if getattr(cfg, "nightwatch_review", False):
+                from ..decide.night_local import watcher
+
+                night = asyncio.create_task(watcher.start())
             preload = None
             if cfg.pointer == "deixis:local":
                 from ..point.deixis import resident, warmup
@@ -304,6 +309,10 @@ async def serve(host, port, cfg):
             finally:
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()
+                if night is not None:
+                    night.cancel()
+                    await asyncio.gather(night, return_exceptions=True)
+                    await watcher.close()
                 if preload is not None:
                     preload.cancel()
                     await asyncio.gather(preload, return_exceptions=True)

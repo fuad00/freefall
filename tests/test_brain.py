@@ -545,6 +545,25 @@ def test_a_change_stamped_with_the_dispatch_time_still_counts_as_a_change():
     _screen_moves_after_each_action(brain)
     result = asyncio.run(brain.run("submit the form"))
     assert result.status == "done" and result.turns == 1 and len(provider.calls) == 1
+
+
+def _attach_ax_client(brain):
+    # Local Executor has no AX table. Simulate the acknowledgement from
+    # the client that provided these ids, preserving normal command execution.
+    from freefall.act.executor import ExecResult
+
+    execute = brain.executor.execute
+
+    async def dispatch(cmd, frame):
+        if cmd.verb == "el_press":
+            assert cmd.args["el"] == 1 and cmd.args["table"] == "t1"
+            return ExecResult(cmd, posted_t=brain.clock.now())
+        return await execute(cmd, frame)
+
+    brain.executor.execute = dispatch
+    brain.elements = _make_ax_store(seq=brain.ring.newest().seq)
+
+
 def _make_ax_store(seq: int = 1, size=(1280, 831)):
     from freefall.elements import ElementStore
 
@@ -563,7 +582,7 @@ def _make_ax_store(seq: int = 1, size=(1280, 831)):
 
 def test_ax_fast_path_skips_vision_on_element_hit():
     brain, provider, backend, _ = make(["press #1\n", 'done "clicked"\n'], ax_fast_path=True, max_turns=2)
-    brain.elements = _make_ax_store(seq=brain.ring.newest().seq)
+    _attach_ax_client(brain)
     result = asyncio.run(brain.run("click Bluetooth"))
     assert result.status == "done"
     # Turn 1 hit the AX fast path with zero images attached.
@@ -573,7 +592,7 @@ def test_ax_fast_path_skips_vision_on_element_hit():
 
 def test_ax_fast_path_falls_back_to_vision_on_need_vision():
     brain, provider, backend, _ = make(["NEED_VISION\n", 'click 50 50\ndone "ok"\n'], ax_fast_path=True, max_turns=2)
-    brain.elements = _make_ax_store(seq=brain.ring.newest().seq)
+    _attach_ax_client(brain)
     result = asyncio.run(brain.run("click unlisted icon"))
     assert result.status == "done"
     assert len(provider.calls) == 2
@@ -584,7 +603,7 @@ def test_ax_fast_path_falls_back_to_vision_on_need_vision():
 
 def test_ax_fast_path_falls_back_to_vision_on_invalid_element():
     brain, provider, backend, _ = make(["press #99\n", 'click 20 20\ndone "ok"\n'], ax_fast_path=True, max_turns=2)
-    brain.elements = _make_ax_store(seq=brain.ring.newest().seq)
+    _attach_ax_client(brain)
     result = asyncio.run(brain.run("click something"))
     assert result.status == "done"
     assert len(provider.calls) == 2
@@ -594,7 +613,7 @@ def test_ax_fast_path_falls_back_to_vision_on_invalid_element():
 
 def test_ax_fast_path_falls_back_to_vision_on_mixed_valid_and_rejected():
     brain, provider, backend, _ = make(["press #1\npress #99\n", 'click 20 20\ndone "ok"\n'], ax_fast_path=True, max_turns=2)
-    brain.elements = _make_ax_store(seq=brain.ring.newest().seq)
+    _attach_ax_client(brain)
     result = asyncio.run(brain.run("click Bluetooth then unknown"))
     assert result.status == "done"
     assert len(provider.calls) == 2
@@ -605,7 +624,7 @@ def test_ax_fast_path_falls_back_to_vision_on_mixed_valid_and_rejected():
 
 def test_ax_fast_path_disabled_by_default():
     brain, provider, backend, _ = make(['press #1\ndone "ok"\n'], max_turns=2)
-    brain.elements = _make_ax_store(seq=brain.ring.newest().seq)
+    _attach_ax_client(brain)
     result = asyncio.run(brain.run("click Bluetooth"))
     assert result.status == "done"
     assert len(provider.calls) == 1

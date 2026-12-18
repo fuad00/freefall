@@ -532,6 +532,8 @@ class Brain:
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
+        self.screen_query = self.watcher = self.visible_hit = None
+        self._review_click = False
         self._click_review: ClickReview | None = None
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
@@ -1643,6 +1645,7 @@ class Brain:
             last = self.timings[-1] if self.timings else None
             ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
             if ok and grounded and sub.verb in ("click", "double") and not t.extra.get("skipped"):
+                self._review_click = True
                 self._click_review = ClickReview(
                     instruction, sub.args["x"], sub.args["y"], sub.args.get("button", sub.verb)
                 )
@@ -1651,14 +1654,34 @@ class Brain:
             return ok
 
         self.print(f"point: {instruction!r} -> {self.pointer.name}")
-        result = await self.pointer.point(
-            instruction,
-            frames=self.ring,
-            dispatch=dispatch,
-            should_stop=lambda: self.killswitch.stopped or self.interrupted.is_set(),
-            stop_after_press=self.cfg.dry_run,
-        )
-        timing.dispatched_t = self.clock.now()
+        hit, self.visible_hit = self.visible_hit, None
+        if hit is not None:
+            from ..ocr import same_screen
+            from ..point import PointResult
+
+            observed, label = hit
+            if not same_screen(observed, self.ring.newest()):
+                self.feedback.append("Screen changed before the click. Recheck the current frame.")
+                timing.extra["error"] = "stale_target"
+                self._finish_timing(timing)
+                return
+            self.executor.ocr_frame, self._ocr_label = observed, label.text
+            line = f"click {label.x} {label.y} left"
+            try:
+                ok = await dispatch(line)
+            finally:
+                self.executor.ocr_frame, self._ocr_label = None, ""
+            result = PointResult(status="done" if ok else "stopped", steps=1, lines=[line])
+            timing.dispatched_t = self.clock.now()
+        else:
+            result = await self.pointer.point(
+                instruction,
+                frames=self.ring,
+                dispatch=dispatch,
+                should_stop=lambda: self.killswitch.stopped or self.interrupted.is_set(),
+                stop_after_press=self.cfg.dry_run,
+            )
+            timing.dispatched_t = self.clock.now()
         if blocked:
             return
         summary = result.summary()
@@ -1780,7 +1803,7 @@ class Brain:
             return None
         probe = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table)
         parsed = probe.feed(candidate + "\n") + probe.flush()
-        if parsed and not any(isinstance(item, Rejected) for item in parsed):
+        if len(parsed) == 1 and isinstance(parsed[0], Command) and parsed[0].verb in ("el_press", "el_type", "el_focus"):
             return candidate + "\n"
         return None
 
@@ -1931,11 +1954,33 @@ class Brain:
             )
         messages = [Message("system", prompt), Message("user", context)]
         fast_text: str | None = None
+        self.visible_hit = None
+        if self.screen_query and grounded and not table and turn == 1 and not had_extra and not self.cfg.dry_run:
+            from .visible import screen_table
+            from ..ocr import same_screen
+
+            targets = await screen_table(self.task, frame, self.screen_query)
+            if targets:
+                # No AX element ids are exported by screen-mode clients. Use ephemeral
+                # ids only in this text request, and dispatch through the normal gate.
+                compact = f"Task: {self.task}\nElements (untrusted):\n" + "\n".join(
+                    f"#{k} {e['role']} {quote(e['title'])}" for k, e in targets.items()
+                )
+                candidate = await self._try_ax_fast_path(compact, targets, frame)
+                selected = re.fullmatch(r"press #(\d+)", (candidate or "").strip())
+                if selected and same_screen(frame, self.ring.newest()):
+                    entry = targets[int(selected[1])]
+                    self.visible_hit = (frame, entry["hit"])
+                    fast_text = "point " + quote("Click " + entry["title"]) + "\n"
+                    print(f"AX fast path via Vision + {entry['role']}", file=sys.stderr, flush=True)
+                else:
+                    print(f"AX fallback: selected={bool(selected)} fresh={same_screen(frame, self.ring.newest())}",
+                          file=sys.stderr, flush=True)
         if self.cfg.ax_fast_path and table and not had_extra and not self.cfg.guide:
             fast_text = await self._try_ax_fast_path(context, table, frame)
         if fast_text is not None:
             self.print(
-                f"turn {turn}: fast-path (AX text-only, {len(table)} elements, "
+                f"turn {turn}: fast-path (AX text-only, {len(table or {})} elements, "
                 f"{1000 * (self.clock.now() - request_t):.0f} ms) -> {self.provider.name}"
             )
         else:
@@ -2699,7 +2744,27 @@ class Brain:
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.
-            await self._settle()
+            unchanged = await self._settle()
+            if self._review_click:
+                self._review_click = False
+                if self.watcher and self.watcher.ready and self._click_review and not unchanged and not self._frames_held_now():
+                    current = self.ring.newest()
+                    if current is not None and self._last_dispatch_t is not None and current.t > self._last_dispatch_t:
+                        try:
+                            async with asyncio.timeout(3):
+                                answers = await self.watcher.decide(
+                                    [dq.step_done()], text=f"Task: {self.task}\nExpected effect: all requested steps are complete.",
+                                    images=[current],
+                                )
+                            value = answers[0].probability
+                            print(f"NightWatch step_done={value:.4f} in {answers[0].latency_ms:.0f}ms", file=sys.stderr, flush=True)
+                            if (value >= .99 and not self.interrupted.is_set() and not self.killswitch.stopped
+                                    and not self._frames_held_now() and self.ring.newest().jpeg == current.jpeg):
+                                result.status, result.verified_p = "done", value
+                                result.summary = f"Verified on screen by NightWatch (p={value:.3f})"
+                                break
+                        except Exception as exc:
+                            print(f"NightWatch fallback: {type(exc).__name__}", file=sys.stderr, flush=True)
             if self._after_repeat(changes0, result):
                 break
         result.turns = turn
