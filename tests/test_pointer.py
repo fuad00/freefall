@@ -645,3 +645,50 @@ def test_a_bad_system_proxy_fails_cleanly_without_echoing_it(monkeypatch, proxy_
         asyncio.run(probe("wss://gpu.example.net/ws", key="k", timeout=5.0))
     assert str(err.value) == f"cannot reach wss://gpu.example.net/ws ({error})"
     assert "s3cret" not in str(err.value) and "alice" not in str(err.value)
+
+
+def test_grounded_click_checks_completion_before_repeating():
+    pointer = ScriptedPointer(["click 180 140"])
+    pointer.name = "deixis:local"
+    brain, backend, provider = brain_with(pointer, [
+        'point "Click the item"\n', 'point "Click the item"\n', 'done "Selected"\n',
+    ])
+    brain.cfg.max_turns = 3
+    result = asyncio.run(brain.run("Select the item"))
+    assert result.status == "done"
+    assert len(pointer.calls) == 1
+    assert sum(e.kind == "mouse_down" for e in backend.posted) == 1
+    assert "VERIFY FIRST" in provider.calls[1]["messages"][1].content
+    assert "Duplicate click suppressed" in provider.calls[2]["messages"][1].content
+
+
+def test_grounded_click_drift_does_not_mean_a_new_target():
+    pointer = ScriptedPointer(["click 180 140"])
+    pointer.name = "deixis:local"
+    brain, backend, provider = brain_with(pointer, [
+        'point "Click the item"\n', 'point "Click the row"\n', 'point "Click the tab"\n',
+    ])
+    brain.cfg.max_turns = 3
+    original = pointer.point
+
+    async def drift(*args, **kwargs):
+        if pointer.calls:
+            pointer.lines = ["click 186 141"]
+        return await original(*args, **kwargs)
+
+    pointer.point = drift
+    result = asyncio.run(brain.run("Select the item"))
+    assert result.status == "stuck"
+    assert sum(e.kind == "mouse_down" for e in backend.posted) == 1
+
+
+def test_grounded_click_allows_different_action():
+    pointer = ScriptedPointer(["click 180 140"])
+    pointer.name = "deixis:local"
+    brain, backend, provider = brain_with(pointer, [
+        'point "Click the item"\n', 'press down\n', 'point "Click the item"\n', 'done "ok"\n',
+    ])
+    brain.cfg.max_turns = 4
+    result = asyncio.run(brain.run("Select, advance, then select again"))
+    assert result.status == "done"
+    assert len(pointer.calls) == 2

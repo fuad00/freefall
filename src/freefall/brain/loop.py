@@ -166,6 +166,28 @@ def sends_keys(cmd: Command) -> bool:
 
 
 @dataclass
+class ClickReview:
+    instruction: str
+    x: int
+    y: int
+    button: str
+    observed: Frame | None = None
+    blocked: int = 0
+
+    def unchanged(self, frame: Frame) -> bool:
+        from ..point.deixis import same_target
+
+        return self.observed is not None and same_target(self.observed, frame, self.x, self.y)
+
+    def matches(self, cmd: Command, frame: Frame) -> bool:
+        if cmd.verb not in ("click", "double") or cmd.args.get("button", cmd.verb) != self.button:
+            return False
+        return (abs(cmd.args["x"] - self.x) <= frame.width * .04
+                and abs(cmd.args["y"] - self.y) <= frame.height * .012
+                and self.unchanged(frame))
+
+
+@dataclass
 class BrainConfig:
     max_turns: int = 6
     max_seconds: float = 120.0
@@ -506,6 +528,7 @@ class Brain:
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
         self._blip_sleep = asyncio.sleep  # the wait before planning a turn again after a model blip; tests replace it
+        self._click_review: ClickReview | None = None
         self.last_point = None  # PointResult of the last `point` line
         self._inspected = False  # guide: this turn asked to inspect, so another turn follows
         self._showed = False  # guide: this turn had a line that was not refused
@@ -589,6 +612,7 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+                self._click_review = None
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1500,6 +1524,7 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._click_review = None
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -1564,6 +1589,28 @@ class Brain:
             )
             self._finish_timing(timing)
             return
+        grounded = self.pointer.name == "deixis:local"
+        review = self._click_review
+        instruction = cmd.args["text"]
+        blocked = False
+
+        def skip_duplicate():
+            nonlocal blocked
+            blocked = True
+            review.blocked += 1
+            timing.dispatched_t = self.clock.now()
+            timing.extra["repeat_skipped"] = True
+            self.feedback.append(
+                "Duplicate click suppressed. Check the current screen for completion. "
+                "If the goal is not visible, inspect or choose a different step."
+            )
+            self._log("repeat_skipped", line=cmd.raw)
+            self._finish_timing(timing)
+
+        if review and instruction.casefold().strip() == review.instruction.casefold().strip() and review.unchanged(frame):
+            skip_duplicate()
+            return
+
         sub_index = 0
 
         async def dispatch(line: str) -> bool:
@@ -1573,6 +1620,9 @@ class Brain:
             f = self.ring.newest() or frame
             sub = parse_line(line, width=f.width, height=f.height)
             if not isinstance(sub, Command) or sub.verb == "point":
+                return False
+            if review and review.matches(sub, f):
+                skip_duplicate()
                 return False
             sub_index += 1
             now = self.clock.now()
@@ -1588,11 +1638,14 @@ class Brain:
                 raise
             last = self.timings[-1] if self.timings else None
             ok = last is t and t.extra.get("verdict") != "deny" and not t.extra.get("error")
+            if ok and grounded and sub.verb in ("click", "double") and not t.extra.get("skipped"):
+                self._click_review = ClickReview(
+                    instruction, sub.args["x"], sub.args["y"], sub.args.get("button", sub.verb)
+                )
             if not ok and self.stops_on_refused_line:
                 self.killswitch.trigger(f"{line} inside {cmd.raw} was denied or failed")
             return ok
 
-        instruction = cmd.args["text"]
         self.print(f"point: {instruction!r} -> {self.pointer.name}")
         result = await self.pointer.point(
             instruction,
@@ -1602,6 +1655,8 @@ class Brain:
             stop_after_press=self.cfg.dry_run,
         )
         timing.dispatched_t = self.clock.now()
+        if blocked:
+            return
         summary = result.summary()
         self.print(f"  {summary}")
         self.confirmed.append(f"{cmd.raw} ({summary})")
@@ -1778,6 +1833,14 @@ class Brain:
                 f"Use image {len(frames)} for screen coordinates. "
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
+        review = self._click_review
+        if review is not None:
+            # Compare later retries to the settled post-click region. The click
+            # itself may have highlighted the control, and unrelated UI can animate.
+            if review.observed is None:
+                review.observed = frame
+            elif not review.unchanged(frame):
+                self._click_review = None
         cursor_px = self._cursor_px(frame)
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
@@ -1827,6 +1890,15 @@ class Brain:
                 '\nUse Double click or Right click only when needed. End the turn after point.'
                 '\nCheck the next frame. If the requested click opened a dialog, do not click again '
                 'unless the task requires further action. Never use point for scrolling or dragging.'
+            )
+        if grounded and self._click_review:
+            context += (
+                "\nVERIFY FIRST. The last mouse click was delivered. This is the current screen. "
+                "Check the user's goal before planning another action. A selected row or tab, "
+                "a matching pane heading, or a newly opened dialog can prove the requested step. "
+                'If the whole request is satisfied, reply only done "brief result". '
+                "A click alone is not proof. If further steps are required, continue from the current state. "
+                "Do not re-select an already active control or repeat a confirmed action."
             )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -2366,6 +2438,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._click_review = None
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2507,6 +2580,10 @@ class Brain:
             result.commands += n
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
+                break
+            if self._click_review and self._click_review.blocked >= 2:
+                result.status = "stuck"
+                result.error = "Repeated click suppressed: could not verify completion."
                 break
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
