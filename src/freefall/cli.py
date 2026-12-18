@@ -127,6 +127,8 @@ def _key_vendor(spec: str) -> str | None:
         "vllm",
         "openai-compatible",
         "whisper-local",
+        "gigaam",
+        "remote-stt",
         "chatgpt",
         "codex",
         "parakeet",
@@ -681,6 +683,14 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
             "or Settings > Voice, or set stt to choose a hosted one)",
             None,
         )
+    if vendor == "gigaam":
+        from .audio.stt import make_stt
+
+        try:
+            make_stt(cfg.stt, cfg)
+        except (RuntimeError, ValueError) as exc:
+            return f"{cfg.stt}, audio stays on this device: not ready", str(exc)
+        return f"{cfg.stt}, audio stays on this device: ready", None
     if local_speech.is_local(cfg.stt):
         # Built-in on-device model: check the runtime and the weights, nothing is sent.
         issue = local_speech.problem(cfg.stt)

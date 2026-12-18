@@ -98,3 +98,22 @@ def test_russian_addressing(text, expected):
 @pytest.mark.parametrize("text", ["Отправь письмо", "Удалить", "Оплатите заказ", "Введи пароль"])
 def test_russian_sensitive_actions_are_high_risk(text):
     assert risk_level(text) == 4
+
+
+@pytest.mark.parametrize("spec", ["gigaam:v4", "gigaam:v4-stream"])
+def test_serve_keeps_keyless_local_speech(spec, monkeypatch):
+    from freefall.cli import serve_notes
+
+    monkeypatch.setattr(Config, "api_key", lambda self, vendor: None)
+    cfg = Config(provider="openai-compatible:custom", decider="local", stt=spec)
+    serve_notes(cfg)
+    assert cfg.stt == spec
+
+
+def test_doctor_checks_local_gigaam_files(model_dir):
+    from freefall.cli import voice_check
+
+    cfg = Config(stt="gigaam:v4")
+    assert voice_check(cfg) == ("gigaam:v4, audio stays on this device: ready", None)
+    (model_dir / "tokens.txt").unlink()
+    assert "tokens.txt" in voice_check(cfg)[1]
